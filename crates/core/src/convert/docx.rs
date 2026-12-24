@@ -357,12 +357,12 @@ pub fn write<W: Write + Seek>(flow: &Flow, title: &str, out: W) -> io::Result<()
         .iter()
         .filter_map(|b| if let Block::Picture { picture, .. } = b { Some(picture.png.as_slice()) } else { None })
         .collect();
-    write_package(&document_xml(flow), &styles_xml(flow), &pictures, title, out)
+    write_package(&document_xml(flow), &styles_xml(flow), &pictures, None, title, out)
 }
 
 /// Puts the parts of a Word file together: the document itself, its styles and its
 /// pictures, which the document names rIdImage1, rIdImage2 and so on.
-pub(super) fn write_package<W: Write + Seek>(document: &str, styles: &str, pictures: &[&[u8]], title: &str, out: W) -> io::Result<()> {
+pub(super) fn write_package<W: Write + Seek>(document: &str, styles: &str, pictures: &[&[u8]], comments: Option<&str>, title: &str, out: W) -> io::Result<()> {
     let mut zip = ZipWriter::new(out);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
@@ -377,11 +377,16 @@ pub(super) fn write_package<W: Write + Seek>(document: &str, styles: &str, pictu
     } else {
         r#"<Default Extension="png" ContentType="image/png"/>"#
     };
+    let noted = if comments.is_some() {
+        r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>"#
+    } else {
+        ""
+    };
     put(
         &mut zip,
         "[Content_Types].xml",
         &format!(
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>{png}<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>"#
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>{png}<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>{noted}</Types>"#
         ),
     )?;
     put(
@@ -406,6 +411,10 @@ pub(super) fn write_package<W: Write + Seek>(document: &str, styles: &str, pictu
             rels,
             r#"<Relationship Id="rIdImage{n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image{n}.png"/>"#
         );
+    }
+    if let Some(comments) = comments {
+        rels.push_str(r#"<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>"#);
+        put(&mut zip, "word/comments.xml", comments)?;
     }
     rels.push_str("</Relationships>");
     put(&mut zip, "word/_rels/document.xml.rels", &rels)?;

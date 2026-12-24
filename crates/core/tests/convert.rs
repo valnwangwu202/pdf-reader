@@ -197,3 +197,51 @@ fn keeping_the_layout_leaves_no_working_copy_behind() {
     let left: Vec<_> = std::fs::read_dir(&working).map(|d| d.flatten().filter(|f| f.file_name().to_string_lossy().starts_with(&mine)).collect()).unwrap_or_default();
     assert!(left.is_empty(), "{left:?}");
 }
+
+#[test]
+fn keeping_the_layout_brings_notes_drawings_and_typed_text_across() {
+    let e = engine();
+    // Unsaved annotations count too: the working copy is made from the document as it stands.
+    let info = e.open(fixture("aligned.pdf"), None).unwrap();
+    let draft = |kind, rect: Option<Rect>, contents: &str| AnnotationDraft {
+        kind,
+        quads: Vec::new(),
+        strokes: Vec::new(),
+        rect,
+        color: "#ff0000".into(),
+        fill: None,
+        opacity: 1.0,
+        width: 3.0,
+        font_size: 14.0,
+        contents: contents.into(),
+        author: "Tester".into(),
+    };
+    e.add_annotation(info.id, 0, draft(AnnotationKind::Note, Some(Rect { x: 300.0, y: 500.0, w: 0.0, h: 0.0 }), "Look at this again"), None).unwrap();
+    e.add_annotation(info.id, 0, draft(AnnotationKind::Text, Some(Rect { x: 320.0, y: 600.0, w: 0.0, h: 0.0 }), "Typed on top"), None).unwrap();
+    e.add_annotation(info.id, 0, draft(AnnotationKind::Ellipse, Some(Rect { x: 400.0, y: 700.0, w: 80.0, h: 60.0 }), ""), None).unwrap();
+    let plain = out("plain-exact.docx");
+    let marked = out("marked-exact.docx");
+    convert::export_docx(e, info.id, info.page_count, "", &marked, convert::WordLayout::Exact, &CancelToken::new(), |_| {}).unwrap();
+    assert_eq!(e.annotations(info.id, 0).unwrap().len(), 3, "the open document keeps its annotations");
+    e.close(info.id).unwrap();
+    let info = e.open(fixture("aligned.pdf"), None).unwrap();
+    convert::export_docx(e, info.id, info.page_count, "", &plain, convert::WordLayout::Exact, &CancelToken::new(), |_| {}).unwrap();
+    e.close(info.id).unwrap();
+
+    let read = |path: &std::path::Path, part: &str| {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut text = String::new();
+        zip.by_name(part).map(|mut f| f.read_to_string(&mut text).unwrap()).ok().map(|_| text)
+    };
+    let pictures = |path: &std::path::Path| zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap().file_names().filter(|n| n.as_ref().is_ok_and(|n| n.starts_with("word/media/"))).count();
+    // The note's words are a comment, by the person who wrote it.
+    let comments = read(&marked, "word/comments.xml").expect("a comments part");
+    assert!(comments.contains("Look at this again") && comments.contains(r#"w:author="Tester""#), "{comments}");
+    assert!(read(&plain, "word/comments.xml").is_none());
+    // Typed text is text again, in its colour; the note's icon and the ellipse are pictures.
+    let xml = read(&marked, "word/document.xml").unwrap();
+    assert!(xml.contains(">Typed on top</w:t>"), "{xml}");
+    assert!(xml.contains(r#"<w:color w:val="FF0000"/>"#));
+    assert!(xml.contains(r#"<w:commentReference w:id="0"/>"#));
+    assert_eq!(pictures(&marked), pictures(&plain) + 2);
+}

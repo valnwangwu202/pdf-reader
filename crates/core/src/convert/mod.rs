@@ -255,13 +255,15 @@ pub fn export_docx(
             let mut out = Vec::with_capacity(pages.len());
             for (index, page) in pages.iter().enumerate() {
                 stopped()?;
-                let boxes = exact::boxes_of(page, &skip);
-                let (w, h, mut rgba) = engine.page_backdrop(copy, index as u32, BACKDROP_SCALE, skip.clone())?;
+                let mut boxes = exact::boxes_of(page, &skip);
+                let (w, h, mut rgba, notes) = engine.page_backdrop(copy, index as u32, BACKDROP_SCALE, skip.clone())?;
                 if page.scan {
                     exact::blank_text(w, &mut rgba, BACKDROP_SCALE, &boxes);
                 }
                 let pictures = exact::backdrops(w, h, &rgba, BACKDROP_SCALE);
-                out.push(exact::ExactPage { width: page.width, height: page.height, boxes, pictures });
+                let (typed, comments) = exact::from_annotations(&notes);
+                boxes.extend(typed);
+                out.push(exact::ExactPage { width: page.width, height: page.height, boxes, pictures, comments });
                 progress(index as u32 + 1);
             }
             Ok(out)

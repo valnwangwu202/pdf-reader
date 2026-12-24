@@ -63,6 +63,50 @@ pub struct ExactPage {
     pub height: f32,
     pub boxes: Vec<TextBox>,
     pub pictures: Vec<Backdrop>,
+    /// The comments behind sticky notes and other annotations.
+    pub comments: Vec<Comment>,
+}
+
+/// A comment someone left on the page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comment {
+    pub author: String,
+    pub text: String,
+}
+
+/// What a page's annotations become in Word. Text typed onto the page is a text box
+/// again; a comment behind a note, a highlight or a drawing is a Word comment. The
+/// marks themselves (the highlight, the drawing, the note's icon) are in the picture
+/// of the page.
+pub fn from_annotations(notes: &[crate::Annotation]) -> (Vec<TextBox>, Vec<Comment>) {
+    let mut boxes = Vec::new();
+    let mut comments = Vec::new();
+    for note in notes {
+        let draft = &note.draft;
+        if draft.contents.trim().is_empty() {
+            continue;
+        }
+        if draft.kind != crate::AnnotationKind::Text {
+            comments.push(Comment { author: draft.author.clone(), text: draft.contents.clone() });
+            continue;
+        }
+        let size = draft.font_size.max(1.0);
+        let pitch = size * 1.2;
+        let color = crate::annotations::parse_color(&draft.color).unwrap_or([0, 0, 0]);
+        let paragraphs: Vec<Paragraph> = draft
+            .contents
+            .lines()
+            .map(|line| Paragraph {
+                runs: vec![Run { text: line.to_owned(), size, bold: false, italic: false, font: "Helvetica".into(), color }],
+                line_height: pitch,
+                ..Paragraph::default()
+            })
+            .collect();
+        // The box as it was drawn: its first line stands one type size below its top.
+        let b = note.bounds;
+        boxes.push(TextBox { x: b.x + 1.0, y: b.y + size - (pitch - size * 0.22), w: b.w + size, h: b.h.max(pitch), pitch, paragraphs });
+    }
+    (boxes, comments)
 }
 
 /// The font's name without the six-letter tag a cut-down copy carries ("ABCDEF+Arial").
@@ -589,7 +633,7 @@ fn document_xml(pages: &[ExactPage], flow: &Flow) -> String {
         let orient = if w > h { r#" w:orient="landscape""# } else { "" };
         format!(r#"<w:sectPr><w:pgSz w:w="{w}" w:h="{h}"{orient}/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>"#)
     };
-    let (mut id, mut image) = (0u32, 0usize);
+    let (mut id, mut image, mut comment) = (0u32, 0usize, 0usize);
     for (index, page) in pages.iter().enumerate() {
         // Everything on a page hangs from one hairline paragraph at its top.
         out.push_str(r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>"#);
@@ -597,6 +641,10 @@ fn document_xml(pages: &[ExactPage], flow: &Flow) -> String {
             out.push_str(&section(page));
         }
         out.push_str("</w:pPr>");
+        for _ in &page.comments {
+            let _ = write!(out, r#"<w:commentRangeStart w:id="{comment}"/><w:r><w:t xml:space="preserve"> </w:t></w:r><w:commentRangeEnd w:id="{comment}"/><w:r><w:commentReference w:id="{comment}"/></w:r>"#);
+            comment += 1;
+        }
         for picture in &page.pictures {
             id += 1;
             image += 1;
@@ -643,7 +691,20 @@ pub fn write<W: Write + Seek>(pages: &[ExactPage], title: &str, out: W) -> io::R
     let (body_font, body_size) = counts.into_iter().max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0))).map_or(("Arial".to_owned(), 11.0), |((font, half), _)| (font, half as f32 / 2.0));
     let flow = Flow { body_size, body_font, ..Flow::default() };
     let pictures: Vec<&[u8]> = pages.iter().flat_map(|p| &p.pictures).map(|p| p.png.as_slice()).collect();
-    docx::write_package(&document_xml(pages, &flow), &docx::plain_styles_xml(&flow), &pictures, title, out)
+    let mut comments = String::new();
+    for (id, c) in pages.iter().flat_map(|p| &p.comments).enumerate() {
+        let mut author = String::new();
+        docx::escape(if c.author.trim().is_empty() { "Inkwell" } else { c.author.trim() }, &mut author);
+        let _ = write!(comments, r#"<w:comment w:id="{id}" w:author="{author}">"#);
+        for line in c.text.lines() {
+            comments.push_str(r#"<w:p><w:r><w:t xml:space="preserve">"#);
+            docx::escape(line, &mut comments);
+            comments.push_str("</w:t></w:r></w:p>");
+        }
+        comments.push_str("</w:comment>");
+    }
+    let comments = (!comments.is_empty()).then(|| format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{comments}</w:comments>"#));
+    docx::write_package(&document_xml(pages, &flow), &docx::plain_styles_xml(&flow), &pictures, comments.as_deref(), title, out)
 }
 
 #[cfg(test)]
@@ -775,7 +836,7 @@ mod tests {
         let p = page(vec![line("Hello there", 50.0, 100.0, 10.0)]);
         let png = super::super::encode_png(1, 1, &[0, 0, 0, 255]).unwrap();
         let pages = vec![
-            ExactPage { width: 595.0, height: 842.0, boxes: boxes_of(&p, &[]), pictures: vec![Backdrop { x: 10.0, y: 20.0, w: 30.0, h: 40.0, png }] },
+            ExactPage { width: 595.0, height: 842.0, boxes: boxes_of(&p, &[]), pictures: vec![Backdrop { x: 10.0, y: 20.0, w: 30.0, h: 40.0, png }], comments: vec![Comment { author: String::new(), text: "Check this".into() }] },
             ExactPage { width: 842.0, height: 595.0, ..ExactPage::default() },
         ];
         let xml = document_xml(&pages, &Flow { body_size: 10.0, body_font: "Arial".into(), ..Flow::default() });
@@ -791,5 +852,9 @@ mod tests {
         write(&pages, "T", &mut file).unwrap();
         let mut zip = zip::ZipArchive::new(file).unwrap();
         assert!(zip.by_name("word/media/image1.png").is_ok());
+        assert!(xml.contains(r#"<w:commentReference w:id="0"/>"#));
+        let mut comments = String::new();
+        io::Read::read_to_string(&mut zip.by_name("word/comments.xml").unwrap(), &mut comments).unwrap();
+        assert!(comments.contains(r#"w:author="Inkwell""#) && comments.contains("Check this"), "{comments}");
     }
 }

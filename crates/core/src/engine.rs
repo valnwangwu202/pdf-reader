@@ -188,7 +188,7 @@ enum Request {
         reply: Reply<convert::PageInput>,
     },
     Scratch { doc: DocId, reply: Reply<(DocId, PathBuf)> },
-    Backdrop { doc: DocId, page: u32, scale: f32, keep: Vec<String>, reply: Reply<(u32, u32, Vec<u8>)> },
+    Backdrop { doc: DocId, page: u32, scale: f32, keep: Vec<String>, reply: Reply<(u32, u32, Vec<u8>, Vec<Annotation>)> },
     ExtractPages {
         doc: DocId,
         pages: Vec<u32>,
@@ -513,9 +513,12 @@ impl Engine {
     }
 
     /// A picture of everything on a page that is not upright text: width, height and
-    /// RGBA pixels at `scale` pixels to the point. Text in the fonts named in `keep`
-    /// stays in the picture. Changes the page, so only for a document from `scratch_copy`.
-    pub fn page_backdrop(&self, doc: DocId, page: u32, scale: f32, keep: Vec<String>) -> Result<(u32, u32, Vec<u8>)> {
+    /// RGBA pixels at `scale` pixels to the point, with highlights, drawings and form
+    /// answers drawn in. Text in the fonts named in `keep` stays in the picture. Text
+    /// typed onto the page as an annotation is left out of the picture; it comes back
+    /// in the list of the page's annotations, to be set as text. Changes the page, so
+    /// only for a document from `scratch_copy`.
+    pub fn page_backdrop(&self, doc: DocId, page: u32, scale: f32, keep: Vec<String>) -> Result<(u32, u32, Vec<u8>, Vec<Annotation>)> {
         self.call(Priority::Background, |reply| Request::Backdrop { doc, page, scale, keep, reply })
     }
 
@@ -2207,7 +2210,7 @@ impl<'a> Worker<'a> {
         }
     }
 
-    fn page_backdrop(&mut self, id: DocId, page: u32, scale: f32, keep: &[String]) -> Result<(u32, u32, Vec<u8>)> {
+    fn page_backdrop(&mut self, id: DocId, page: u32, scale: f32, keep: &[String]) -> Result<(u32, u32, Vec<u8>, Vec<Annotation>)> {
         if !(scale.is_finite() && scale > 0.0 && scale <= 8.0) {
             return Err(Error::BadRequest(format!("scale {scale}")));
         }
@@ -2216,8 +2219,12 @@ impl<'a> Worker<'a> {
         let loaded = doc.pages.front().unwrap();
         let (w, h) = ((loaded.geometry.view_w * scale).round().max(1.0) as i32, (loaded.geometry.view_h * scale).round().max(1.0) as i32);
         loaded.page.hide_upright_text(keep);
-        let rgba = loaded.page.render_content(w, h, scale).ok_or_else(|| Error::Engine("could not draw the page".into()))?;
-        Ok((w as u32, h as u32, rgba))
+        let notes = annotations::list(&loaded.page, &loaded.geometry);
+        for typed in notes.iter().filter(|a| a.draft.kind == AnnotationKind::Text) {
+            let _ = annotations::remove(&loaded.page, &typed.id);
+        }
+        let rgba = loaded.page.render(w, h, scale, 0.0, 0.0).ok_or_else(|| Error::Engine("could not draw the page".into()))?;
+        Ok((w as u32, h as u32, rgba, notes))
     }
 
     fn page_content(&mut self, id: DocId, page: u32) -> Result<convert::PageInput> {
