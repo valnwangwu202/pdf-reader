@@ -328,7 +328,8 @@ select:focus-visible,
 }
 
 .thumb {
-  touch-action: none;
+  /* A finger scrolls the strip; dragging to reorder is for the mouse. */
+  touch-action: pan-y;
 }
 
 .drop-line {
@@ -455,6 +456,8 @@ select:focus-visible,
   overflow: auto;
   background: var(--canvas);
   outline: none;
+  /* Fingers and pens are handled by the viewer itself: see the touch section of Viewer.ts. */
+  touch-action: none;
 }
 
 .viewer.over-text {

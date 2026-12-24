@@ -118,6 +118,8 @@ export function Thumbnails({ doc, previews, currentPage, onSelect, onEdit, onExt
 
   const onPointerDown = (event: React.PointerEvent, page: number) => {
     if (event.button !== 0 || busy) return;
+    // A finger scrolls the strip instead; its taps still choose pages.
+    if (event.pointerType !== "mouse") return void (drag.current = null);
     drag.current = { page, startY: event.clientY, active: false, gap: page };
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
   };
@@ -180,13 +182,12 @@ export function Thumbnails({ doc, previews, currentPage, onSelect, onEdit, onExt
           drag.current = null;
           setDropGap(null);
         }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            setSelected(clickSelection(selected, anchor.current, page, e.ctrlKey, e.shiftKey));
-            anchor.current = page;
-            onSelect(page);
-          }
+        onClick={(e) => {
+          // Pointer presses are handled above; this is for the keyboard and screen readers.
+          if (e.detail !== 0) return;
+          setSelected(clickSelection(selected, anchor.current, page, e.ctrlKey, e.shiftKey));
+          anchor.current = page;
+          onSelect(page);
         }}
         title={`Page ${page + 1}`}
       >

@@ -63,6 +63,35 @@ const DRAW_TOOLS: readonly string[] = ["pen", "line", "arrow", "rectangle", "ell
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** What the pointer is in the middle of doing with an annotation tool. */
+/** What a press, move or release needs to know; a mouse or pen event, or a finger tap made to look like one. */
+interface Press {
+  readonly button: number;
+  readonly detail: number;
+  readonly shiftKey: boolean;
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly pointerId: number;
+  readonly target: EventTarget | null;
+  readonly type: string;
+  preventDefault(): void;
+}
+
+type TouchState =
+  /** A finger is down and has not moved far: it may turn out to be a tap. */
+  | { mode: "wait"; start: { x: number; y: number; time: number }; target: EventTarget | null }
+  | { mode: "pan"; last: number; vx: number; vy: number }
+  | { mode: "pinch"; spread: number; zoom: number; middle: { x: number; y: number } }
+  /** The finger is working the chosen tool, as a mouse would. */
+  | { mode: "tool" };
+
+/** How far a finger may wander and still count as a tap, in pixels. */
+const TAP_SLOP = 8;
+/** How much speed a gliding page keeps from one frame to the next. */
+const GLIDE_FRICTION = 0.95;
+
+const spreadOf = (a: { x: number; y: number }, b: { x: number; y: number }): number => Math.hypot(a.x - b.x, a.y - b.y);
+const middleOf = (a: { x: number; y: number }, b: { x: number; y: number }) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
 type Gesture =
   | { type: "draw"; tool: DrawTool; page: number; points: number[] }
   | { type: "move"; page: number; annotation: Annotation; fromX: number; fromY: number; dx: number; dy: number; moved: boolean };
@@ -157,6 +186,13 @@ export class Viewer {
   /** Type size for new text boxes, in points. */
   private textSize = 14;
   private gesture: Gesture | null = null;
+  /** Fingers on the screen right now, by pointer id. */
+  private readonly fingers = new Map<number, { x: number; y: number }>();
+  private touch: TouchState | null = null;
+  /** Once a pen has been used, fingers only move the page, so a resting hand never draws. */
+  private penSeen = false;
+  private lastTap = { time: 0, x: 0, y: 0, count: 0 };
+  private glide = 0;
   private selectedId: string | null = null;
   /** The annotation under the pointer when it went down, picked on release if nothing was dragged. */
   private pressedId: string | null = null;
@@ -207,6 +243,7 @@ export class Viewer {
   // ---- public API ---------------------------------------------------------------
 
   destroy(): void {
+    this.stopGlide();
     this.closeTextEditor(true);
     this.destroyed = true;
     this.stopStore?.();
@@ -937,6 +974,13 @@ export class Viewer {
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
+    if (event.pointerType === "pen") this.penSeen = true;
+    if (event.pointerType === "touch") this.touchDown(event);
+    else this.press(event);
+  };
+
+  /** A press with the mouse or pen, or with a finger that is standing in for one. */
+  private press(event: Press): void {
     if (event.button !== 0) return;
     // Clicks on the scrollbars land on the scroller itself; leave those alone.
     if (event.target === this.root) return;
@@ -966,13 +1010,26 @@ export class Viewer {
       this.selection = { anchor: point, focus: point };
       this.dragging = { mode: "char", origin: [point, point] };
     }
-    this.root.setPointerCapture(event.pointerId);
+    this.capture(event.pointerId);
     this.lastPointer = { x: event.clientX, y: event.clientY };
     this.autoScrollTimer = window.setInterval(this.autoScroll, 40);
     this.selectionChanged();
-  };
+  }
+
+  private capture(pointerId: number): void {
+    try {
+      this.root.setPointerCapture(pointerId);
+    } catch {
+      // The pointer is already gone; the gesture simply ends when it is released.
+    }
+  }
 
   private readonly onPointerMove = (event: PointerEvent): void => {
+    if (event.pointerType === "touch") this.touchMove(event);
+    else this.moved(event);
+  };
+
+  private moved(event: Press): void {
     if (this.gesture) {
       this.continueAnnotationGesture(event);
       return;
@@ -987,7 +1044,7 @@ export class Viewer {
     }
     this.lastPointer = { x: event.clientX, y: event.clientY };
     this.extendSelection();
-  };
+  }
 
   private extendSelection(): void {
     if (!this.dragging || !this.selection || !this.lastPointer) return;
@@ -1023,6 +1080,11 @@ export class Viewer {
   };
 
   private readonly onPointerUp = (event: PointerEvent): void => {
+    if (event.pointerType === "touch") this.touchUp(event);
+    else this.release(event);
+  };
+
+  private release(event: Press): void {
     if (this.gesture) {
       if (this.root.hasPointerCapture(event.pointerId)) this.root.releasePointerCapture(event.pointerId);
       this.finishAnnotationGesture(event.type === "pointercancel");
@@ -1041,7 +1103,151 @@ export class Viewer {
       this.selectAnnotation(this.pressedId);
     }
     this.pressedId = null;
-  };
+  }
+
+  // ---- touch --------------------------------------------------------------------
+  //
+  // One finger moves the page and two fingers zoom, as on a phone. A tap acts like a
+  // click and a double tap picks a word. With a drawing or markup tool chosen a finger
+  // works the tool, until a pen is used: from then on only the pen does, so the hand
+  // holding it can rest on the screen.
+
+  private touchDown(event: PointerEvent): void {
+    this.stopGlide();
+    if (event.target === this.root) return;
+    if ((event.target as Element).closest?.(".annot-anchor, .text-editor")) return;
+    this.fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    this.capture(event.pointerId);
+
+    if (this.fingers.size >= 2) {
+      // A second finger turns whatever was going on into a pinch.
+      if (this.touch?.mode === "tool") this.abandonPress();
+      const [a, b] = [...this.fingers.values()];
+      this.touch = { mode: "pinch", spread: Math.max(1, spreadOf(a!, b!)), zoom: this.zoom, middle: middleOf(a!, b!) };
+      return;
+    }
+    const start = { x: event.clientX, y: event.clientY, time: event.timeStamp };
+    if (this.tool !== "select" && !this.penSeen) {
+      this.touch = { mode: "tool" };
+      this.press(event);
+    } else {
+      this.touch = { mode: "wait", start, target: event.target };
+      // Have the page's words ready in case this turns out to be a double tap on one.
+      this.pointAt(event.clientX, event.clientY);
+    }
+  }
+
+  private touchMove(event: PointerEvent): void {
+    const finger = this.fingers.get(event.pointerId);
+    const state = this.touch;
+    if (!finger || !state) return;
+    const dx = event.clientX - finger.x;
+    const dy = event.clientY - finger.y;
+
+    if (state.mode === "tool") {
+      finger.x = event.clientX;
+      finger.y = event.clientY;
+      this.moved(event);
+    } else if (state.mode === "wait") {
+      if (Math.hypot(event.clientX - state.start.x, event.clientY - state.start.y) < TAP_SLOP) return;
+      finger.x = event.clientX;
+      finger.y = event.clientY;
+      this.touch = { mode: "pan", last: event.timeStamp, vx: 0, vy: 0 };
+      this.root.scrollLeft -= dx;
+      this.root.scrollTop -= dy;
+    } else if (state.mode === "pan") {
+      finger.x = event.clientX;
+      finger.y = event.clientY;
+      this.root.scrollLeft -= dx;
+      this.root.scrollTop -= dy;
+      // Remember how fast the page is moving, so it can glide on after the finger lifts.
+      const dt = Math.max(1, event.timeStamp - state.last);
+      state.vx = 0.7 * (dx / dt) + 0.3 * state.vx;
+      state.vy = 0.7 * (dy / dt) + 0.3 * state.vy;
+      state.last = event.timeStamp;
+    } else {
+      finger.x = event.clientX;
+      finger.y = event.clientY;
+      const [a, b] = [...this.fingers.values()];
+      if (!a || !b) return;
+      const middle = middleOf(a, b);
+      // Follow the fingers, then zoom about the point between them.
+      this.root.scrollLeft -= middle.x - state.middle.x;
+      this.root.scrollTop -= middle.y - state.middle.y;
+      state.middle = middle;
+      this.setZoom(state.zoom * (spreadOf(a, b) / state.spread), { clientX: middle.x, clientY: middle.y });
+    }
+  }
+
+  private touchUp(event: PointerEvent): void {
+    if (!this.fingers.delete(event.pointerId)) return;
+    if (this.root.hasPointerCapture(event.pointerId)) this.root.releasePointerCapture(event.pointerId);
+    const state = this.touch;
+    if (!state) return;
+
+    if (state.mode === "pinch") {
+      // One finger left: it carries on moving the page.
+      this.touch = this.fingers.size === 1 ? { mode: "pan", last: event.timeStamp, vx: 0, vy: 0 } : null;
+      return;
+    }
+    this.touch = null;
+    if (state.mode === "tool") {
+      this.release(event);
+    } else if (state.mode === "pan") {
+      const still = event.timeStamp - state.last > 80;
+      if (event.type !== "pointercancel" && !still) this.startGlide(state.vx, state.vy);
+    } else if (event.type !== "pointercancel") {
+      // A tap: the same as a click there. A second tap soon after counts as a double click.
+      const again = event.timeStamp - this.lastTap.time < 400 && Math.hypot(event.clientX - this.lastTap.x, event.clientY - this.lastTap.y) < 30;
+      const count = again ? this.lastTap.count + 1 : 1;
+      this.lastTap = { time: event.timeStamp, x: event.clientX, y: event.clientY, count };
+      const tap: Press = {
+        button: 0,
+        detail: count,
+        shiftKey: false,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        pointerId: event.pointerId,
+        target: state.target,
+        type: "pointerup",
+        preventDefault: () => event.preventDefault(),
+      };
+      this.press(tap);
+      this.release(tap);
+    }
+  }
+
+  /** Drops a half-made drawing or selection without keeping it. */
+  private abandonPress(): void {
+    if (this.gesture) this.finishAnnotationGesture(true);
+    if (this.dragging) {
+      this.dragging = null;
+      clearInterval(this.autoScrollTimer);
+      this.clearSelection();
+    }
+    this.pressedId = null;
+  }
+
+  private startGlide(vx: number, vy: number): void {
+    if (Math.hypot(vx, vy) < 0.15) return;
+    let last = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(50, now - last);
+      last = now;
+      this.root.scrollLeft -= vx * dt;
+      this.root.scrollTop -= vy * dt;
+      const slow = Math.pow(GLIDE_FRICTION, dt / 16);
+      vx *= slow;
+      vy *= slow;
+      this.glide = Math.hypot(vx, vy) > 0.02 && !this.destroyed ? requestAnimationFrame(step) : 0;
+    };
+    this.glide = requestAnimationFrame(step);
+  }
+
+  private stopGlide(): void {
+    if (this.glide) cancelAnimationFrame(this.glide);
+    this.glide = 0;
+  }
 
   // ---- annotation tools ---------------------------------------------------------
 
@@ -1147,7 +1353,7 @@ export class Viewer {
   }
 
   /** Starts drawing, placing a note or moving an annotation. Returns false to let text selection run. */
-  private beginAnnotationGesture(event: PointerEvent): boolean {
+  private beginAnnotationGesture(event: Press): boolean {
     if (!this.store) return false;
     const where = this.locate(event.clientX, event.clientY);
     const size = this.doc.pages[where.page]!;
@@ -1177,7 +1383,7 @@ export class Viewer {
       if (!onPage) return true;
       this.clearSelection();
       this.gesture = { type: "draw", tool: this.tool as DrawTool, page: where.page, points: [where.x, where.y] };
-      this.root.setPointerCapture(event.pointerId);
+      this.capture(event.pointerId);
       return true;
     }
     if (this.tool === "select" && onPage && !event.shiftKey) {
@@ -1196,7 +1402,7 @@ export class Viewer {
         if (hit.quads.length === 0) {
           this.clearSelection();
           this.gesture = { type: "move", page: where.page, annotation: hit, fromX: where.x, fromY: where.y, dx: 0, dy: 0, moved: false };
-          this.root.setPointerCapture(event.pointerId);
+          this.capture(event.pointerId);
           return true;
         }
       }
@@ -1204,7 +1410,7 @@ export class Viewer {
     return false;
   }
 
-  private continueAnnotationGesture(event: PointerEvent): void {
+  private continueAnnotationGesture(event: Press): void {
     const g = this.gesture;
     if (!g) return;
     const at = this.locateOn(g.page, event.clientX, event.clientY);
