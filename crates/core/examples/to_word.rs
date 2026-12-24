@@ -1,0 +1,40 @@
+//! Converts PDFs to Word files, for looking at the result.
+//! Run: cargo run -p pdf-core --example to_word -- <pdfium dir> <out dir> <file.pdf>...
+use std::path::PathBuf;
+
+use pdf_core::{convert, CancelToken, Engine};
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let pdfium = PathBuf::from(args.next().expect("pdfium dir"));
+    let out = PathBuf::from(args.next().expect("output dir"));
+    std::fs::create_dir_all(&out).unwrap();
+    let engine = Engine::start(&pdfium).expect("PDFium should load");
+    for file in args {
+        let path = PathBuf::from(&file);
+        let started = std::time::Instant::now();
+        match engine.open(&path, None) {
+            Ok(info) => {
+                let target = out.join(path.file_stem().unwrap()).with_extension("docx");
+                let title = info.title.clone().unwrap_or_default();
+                let result = convert::export_docx(
+                    &engine,
+                    info.id,
+                    info.page_count,
+                    &title,
+                    &target,
+                    &CancelToken::new(),
+                    |_| {},
+                );
+                println!(
+                    "{file}: {:?}, {} pages, {} ms",
+                    result.map(|()| "ok"),
+                    info.page_count,
+                    started.elapsed().as_millis()
+                );
+                let _ = engine.close(info.id);
+            }
+            Err(e) => println!("{file}: not opened ({e})"),
+        }
+    }
+}

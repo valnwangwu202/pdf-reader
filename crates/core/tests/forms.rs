@@ -24,22 +24,27 @@ fn copy_of(name: &str, tag: &str) -> PathBuf {
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
     ENGINE.get_or_init(|| {
-        let dir = std::env::var_os("PDFIUM_DIR").map(PathBuf::from).unwrap_or_else(|| {
-            let (platform, sub) = if cfg!(windows) {
-                ("win-x64", "bin")
-            } else if cfg!(target_os = "macos") {
-                ("mac-arm64", "lib")
-            } else {
-                ("linux-x64", "lib")
-            };
-            root().join("vendor/pdfium").join(platform).join(sub)
-        });
+        let dir = std::env::var_os("PDFIUM_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let (platform, sub) = if cfg!(windows) {
+                    ("win-x64", "bin")
+                } else if cfg!(target_os = "macos") {
+                    ("mac-arm64", "lib")
+                } else {
+                    ("linux-x64", "lib")
+                };
+                root().join("vendor/pdfium").join(platform).join(sub)
+            });
         Engine::start(&dir).expect("PDFium should load; run scripts/fetch-pdfium first")
     })
 }
 
 fn field<'a>(fields: &'a [FormField], name: &str) -> &'a FormField {
-    fields.iter().find(|f| f.name == name).unwrap_or_else(|| panic!("no field called {name}"))
+    fields
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("no field called {name}"))
 }
 
 /// How many dark pixels there are inside a box on the page: ink from text or a tick.
@@ -54,8 +59,13 @@ fn ink_in(doc: DocId, r: Rect) -> usize {
         w: ((r.w - 4.0) * scale) as u32,
         h: ((r.h - 4.0) * scale) as u32,
     };
-    let t = engine().render_tile(req, Priority::Visible, CancelToken::new()).unwrap();
-    t.rgba.chunks(4).filter(|p| p[0] < 110 && p[1] < 110 && p[2] < 110).count()
+    let t = engine()
+        .render_tile(req, Priority::Visible, CancelToken::new())
+        .unwrap();
+    t.rgba
+        .chunks(4)
+        .filter(|p| p[0] < 110 && p[1] < 110 && p[2] < 110)
+        .count()
 }
 
 #[test]
@@ -71,7 +81,11 @@ fn reads_the_fields_of_a_form() {
     assert_eq!(name.value, "");
     assert!(!name.read_only && !name.multiline);
     // Placed where it is drawn: 180pt from the left, near the top of an A4 page.
-    assert!((name.rect.x - 180.0).abs() < 1.0 && (name.rect.w - 250.0).abs() < 1.0, "{:?}", name.rect);
+    assert!(
+        (name.rect.x - 180.0).abs() < 1.0 && (name.rect.w - 250.0).abs() < 1.0,
+        "{:?}",
+        name.rect
+    );
     assert!(name.rect.y > 100.0 && name.rect.y < 140.0);
 
     assert_eq!(field(&fields, "email").value, "old@example.com");
@@ -84,11 +98,21 @@ fn reads_the_fields_of_a_form() {
     let radios: Vec<_> = fields.iter().filter(|f| f.name == "contact").collect();
     assert_eq!(radios.len(), 2);
     assert!(radios.iter().all(|f| f.kind == FieldKind::Radio));
-    assert_eq!(radios.iter().map(|f| f.checked).collect::<Vec<_>>(), vec![false, true]);
+    assert_eq!(
+        radios.iter().map(|f| f.checked).collect::<Vec<_>>(),
+        vec![false, true]
+    );
 
     let country = field(&fields, "country");
     assert_eq!(country.kind, FieldKind::Dropdown);
-    assert_eq!(country.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), vec!["Ireland", "Nigeria", "France"]);
+    assert_eq!(
+        country
+            .options
+            .iter()
+            .map(|o| o.label.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Ireland", "Nigeria", "France"]
+    );
     assert_eq!(country.value, "Ireland");
     let interests = field(&fields, "interests");
     assert_eq!(interests.kind, FieldKind::List);
@@ -115,31 +139,84 @@ fn fills_in_every_kind_of_field_and_keeps_it_after_saving() {
     assert_eq!(ink_in(doc, name_box), 0, "the name box starts empty");
     let tick_before = ink_in(doc, tick_box);
 
-    let after = e.set_form_field(doc, 0, index("name"), FieldChange::Text("Valentine Nwangwu".into())).unwrap();
+    let after = e
+        .set_form_field(
+            doc,
+            0,
+            index("name"),
+            FieldChange::Text("Valentine Nwangwu".into()),
+        )
+        .unwrap();
     assert_eq!(field(&after, "name").value, "Valentine Nwangwu");
-    assert!(ink_in(doc, name_box) > 50, "the typed name is drawn on the page");
+    assert!(
+        ink_in(doc, name_box) > 50,
+        "the typed name is drawn on the page"
+    );
 
-    let after = e.set_form_field(doc, 0, index("email"), FieldChange::Text("new@example.com".into())).unwrap();
+    let after = e
+        .set_form_field(
+            doc,
+            0,
+            index("email"),
+            FieldChange::Text("new@example.com".into()),
+        )
+        .unwrap();
     assert_eq!(field(&after, "email").value, "new@example.com");
-    let after = e.set_form_field(doc, 0, index("comments"), FieldChange::Text("First line\nSecond line".into())).unwrap();
+    let after = e
+        .set_form_field(
+            doc,
+            0,
+            index("comments"),
+            FieldChange::Text("First line\nSecond line".into()),
+        )
+        .unwrap();
     assert!(field(&after, "comments").value.contains("Second line"));
 
-    let after = e.set_form_field(doc, 0, index("subscribe"), FieldChange::Checked(true)).unwrap();
+    let after = e
+        .set_form_field(doc, 0, index("subscribe"), FieldChange::Checked(true))
+        .unwrap();
     assert!(field(&after, "subscribe").checked);
-    assert!(ink_in(doc, tick_box) > tick_before + 10, "the tick is drawn");
+    assert!(
+        ink_in(doc, tick_box) > tick_before + 10,
+        "the tick is drawn"
+    );
     // Asking for what is already so changes nothing.
-    let after = e.set_form_field(doc, 0, index("subscribe"), FieldChange::Checked(true)).unwrap();
+    let after = e
+        .set_form_field(doc, 0, index("subscribe"), FieldChange::Checked(true))
+        .unwrap();
     assert!(field(&after, "subscribe").checked);
 
-    let radios: Vec<u32> = fields.iter().filter(|f| f.name == "contact").map(|f| f.index).collect();
-    let after = e.set_form_field(doc, 0, radios[0], FieldChange::Checked(true)).unwrap();
-    let now: Vec<bool> = after.iter().filter(|f| f.name == "contact").map(|f| f.checked).collect();
-    assert_eq!(now, vec![true, false], "choosing one option clears the other");
+    let radios: Vec<u32> = fields
+        .iter()
+        .filter(|f| f.name == "contact")
+        .map(|f| f.index)
+        .collect();
+    let after = e
+        .set_form_field(doc, 0, radios[0], FieldChange::Checked(true))
+        .unwrap();
+    let now: Vec<bool> = after
+        .iter()
+        .filter(|f| f.name == "contact")
+        .map(|f| f.checked)
+        .collect();
+    assert_eq!(
+        now,
+        vec![true, false],
+        "choosing one option clears the other"
+    );
 
-    let after = e.set_form_field(doc, 0, index("country"), FieldChange::Select(vec![1])).unwrap();
+    let after = e
+        .set_form_field(doc, 0, index("country"), FieldChange::Select(vec![1]))
+        .unwrap();
     assert_eq!(field(&after, "country").value, "Nigeria");
-    let after = e.set_form_field(doc, 0, index("interests"), FieldChange::Select(vec![3])).unwrap();
-    let picked: Vec<bool> = field(&after, "interests").options.iter().map(|o| o.selected).collect();
+    let after = e
+        .set_form_field(doc, 0, index("interests"), FieldChange::Select(vec![3]))
+        .unwrap();
+    let picked: Vec<bool> = field(&after, "interests")
+        .options
+        .iter()
+        .map(|o| o.selected)
+        .collect();
     assert_eq!(picked, vec![false, false, false, true]);
 
     e.save(doc, None).unwrap();
@@ -149,7 +226,14 @@ fn fills_in_every_kind_of_field_and_keeps_it_after_saving() {
     assert!(field(&saved, "subscribe").checked);
     assert_eq!(field(&saved, "country").value, "Nigeria");
     assert!(field(&saved, "interests").options[3].selected);
-    assert_eq!(saved.iter().filter(|f| f.name == "contact").map(|f| f.checked).collect::<Vec<_>>(), vec![true, false]);
+    assert_eq!(
+        saved
+            .iter()
+            .filter(|f| f.name == "contact")
+            .map(|f| f.checked)
+            .collect::<Vec<_>>(),
+        vec![true, false]
+    );
     assert!(ink_in(doc, field(&saved, "name").rect) > 50);
     e.close(doc).unwrap();
 }
@@ -164,12 +248,43 @@ fn refuses_answers_that_do_not_fit() {
     let index = |name: &str| field(&fields, name).index;
     let bad = |r: Result<Vec<FormField>>| matches!(r, Err(Error::BadRequest(_)));
 
-    assert!(bad(e.set_form_field(doc, 0, index("reference"), FieldChange::Text("changed".into()))), "read-only");
-    assert!(bad(e.set_form_field(doc, 0, index("name"), FieldChange::Checked(true))));
-    assert!(bad(e.set_form_field(doc, 0, index("subscribe"), FieldChange::Text("yes".into()))));
-    assert!(bad(e.set_form_field(doc, 0, index("country"), FieldChange::Select(vec![9]))));
-    assert!(bad(e.set_form_field(doc, 0, index("country"), FieldChange::Text("Spain".into()))), "not an editable drop-down");
-    assert!(bad(e.set_form_field(doc, 0, 999, FieldChange::Text("x".into()))));
+    assert!(
+        bad(e.set_form_field(
+            doc,
+            0,
+            index("reference"),
+            FieldChange::Text("changed".into())
+        )),
+        "read-only"
+    );
+    assert!(bad(e.set_form_field(
+        doc,
+        0,
+        index("name"),
+        FieldChange::Checked(true)
+    )));
+    assert!(bad(e.set_form_field(
+        doc,
+        0,
+        index("subscribe"),
+        FieldChange::Text("yes".into())
+    )));
+    assert!(bad(e.set_form_field(
+        doc,
+        0,
+        index("country"),
+        FieldChange::Select(vec![9])
+    )));
+    assert!(
+        bad(e.set_form_field(doc, 0, index("country"), FieldChange::Text("Spain".into()))),
+        "not an editable drop-down"
+    );
+    assert!(bad(e.set_form_field(
+        doc,
+        0,
+        999,
+        FieldChange::Text("x".into())
+    )));
     assert_eq!(e.form_fields(doc, 0).unwrap(), fields, "nothing changed");
     e.close(doc).unwrap();
 }

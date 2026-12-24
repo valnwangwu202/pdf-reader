@@ -14,6 +14,7 @@ use std::thread;
 use pdfium_render::prelude::{Pdfium, PdfiumLibraryBindingsAccessor};
 
 use crate::annotations;
+use crate::convert;
 use crate::error::{Error, Result};
 use crate::geometry::PageGeometry;
 use crate::pdfium::{self, Document, Lib, OpenError, Page, Target};
@@ -141,8 +142,23 @@ enum Request {
         edit: PageEdit,
         reply: Reply<DocInfo>,
     },
-    FormFields { doc: DocId, page: u32, reply: Reply<Vec<FormField>> },
-    SetFormField { doc: DocId, page: u32, index: u32, change: FieldChange, reply: Reply<Vec<FormField>> },
+    FormFields {
+        doc: DocId,
+        page: u32,
+        reply: Reply<Vec<FormField>>,
+    },
+    SetFormField {
+        doc: DocId,
+        page: u32,
+        index: u32,
+        change: FieldChange,
+        reply: Reply<Vec<FormField>>,
+    },
+    PageContent {
+        doc: DocId,
+        page: u32,
+        reply: Reply<convert::PageInput>,
+    },
     ExtractPages {
         doc: DocId,
         pages: Vec<u32>,
@@ -357,13 +373,39 @@ impl Engine {
 
     /// The fillable controls on a page; empty for a document without a form.
     pub fn form_fields(&self, doc: DocId, page: u32) -> Result<Vec<FormField>> {
-        self.call(Priority::Interactive, |reply| Request::FormFields { doc, page, reply })
+        self.call(Priority::Interactive, |reply| Request::FormFields {
+            doc,
+            page,
+            reply,
+        })
     }
 
     /// Fills in one control and returns the page's controls as they are afterwards
     /// (choosing one option button clears its partners). Nothing is written until `save`.
-    pub fn set_form_field(&self, doc: DocId, page: u32, index: u32, change: FieldChange) -> Result<Vec<FormField>> {
-        self.call(Priority::Interactive, |reply| Request::SetFormField { doc, page, index, change, reply })
+    pub fn set_form_field(
+        &self,
+        doc: DocId,
+        page: u32,
+        index: u32,
+        change: FieldChange,
+    ) -> Result<Vec<FormField>> {
+        self.call(Priority::Interactive, |reply| Request::SetFormField {
+            doc,
+            page,
+            index,
+            change,
+            reply,
+        })
+    }
+
+    /// Everything on a page that goes into a Word document: each character with its
+    /// font and position, and the pictures.
+    pub fn page_content(&self, doc: DocId, page: u32) -> Result<convert::PageInput> {
+        self.call(Priority::Background, |reply| Request::PageContent {
+            doc,
+            page,
+            reply,
+        })
     }
 
     /// Rotates, deletes, reorders or inserts pages, and returns the document's new shape.
@@ -594,8 +636,17 @@ impl<'a> Worker<'a> {
             Request::FormFields { doc, page, reply } => {
                 let _ = reply.send(self.form_fields(doc, page));
             }
-            Request::SetFormField { doc, page, index, change, reply } => {
+            Request::SetFormField {
+                doc,
+                page,
+                index,
+                change,
+                reply,
+            } => {
                 let _ = reply.send(self.set_form_field(doc, page, index, change));
+            }
+            Request::PageContent { doc, page, reply } => {
+                let _ = reply.send(self.page_content(doc, page));
             }
             Request::EditPages { doc, edit, reply } => {
                 let _ = reply.send(self.edit_pages(doc, edit));
@@ -705,6 +756,95 @@ impl<'a> Worker<'a> {
         Ok(info)
     }
 
+    fn page_content(&mut self, id: DocId, page: u32) -> Result<convert::PageInput> {
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        doc.page(page)?;
+        let loaded = doc.pages.front().unwrap();
+        let g = &loaded.geometry;
+        let chars = loaded
+            .page
+            .styled_chars()
+            .ok_or_else(|| Error::Engine("the page text could not be read".into()))?;
+        let glyphs = chars
+            .into_iter()
+            // Text set at an angle (a watermark, a label up the side) cannot join the flow of lines.
+            .filter(|c| {
+                c.generated
+                    || c.angle.abs() < 0.1
+                    || (c.angle.abs() - std::f32::consts::TAU).abs() < 0.1
+            })
+            .map(|c| {
+                let boxed = c.rect.right > c.rect.left || c.rect.top > c.rect.bottom;
+                let r = if boxed {
+                    g.rect_to_view(&c.rect)
+                } else {
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 0.0,
+                        h: 0.0,
+                    }
+                };
+                let (_, baseline) = g.to_view(c.origin.0, c.origin.1);
+                let name = c.font.to_ascii_lowercase();
+                convert::Glyph {
+                    // Bullets taken from symbol fonts arrive as private codes that show as
+                    // empty boxes anywhere else.
+                    ch: match c.ch {
+                        '\u{F0B7}' | '\u{F06C}' | '\u{F09F}' => '•',
+                        '\u{F0A7}' | '\u{F06E}' => '▪',
+                        '\u{F0FC}' => '✓',
+                        '\u{F0D8}' => '➢',
+                        '\u{F0E0}' => '→',
+                        other => other,
+                    },
+                    x: r.x,
+                    w: r.w,
+                    top: r.y,
+                    bottom: r.y + r.h,
+                    baseline,
+                    size: c.size,
+                    // Some files report nonsense weights (2140 for a regular face), so only
+                    // values on the usual 100 to 900 scale are believed.
+                    bold: (600..=900).contains(&c.weight)
+                        || c.flags & 0x40000 != 0
+                        || name.contains("bold")
+                        || name.contains("black")
+                        || name.contains("heavy"),
+                    italic: c.flags & 0x40 != 0
+                        || name.contains("italic")
+                        || name.contains("oblique"),
+                    font: c.font,
+                    color: c.color,
+                    generated: c.generated || !boxed,
+                }
+            })
+            .collect();
+        let mut images = Vec::new();
+        for (rect, w, h, rgba) in loaded.page.images(&doc.document, 40_000_000) {
+            let r = g.rect_to_view(&rect);
+            // Specks and hairlines are decoration, not pictures worth carrying over.
+            if r.w < 12.0 || r.h < 12.0 {
+                continue;
+            }
+            if let Some(png) = convert::encode_png(w, h, &rgba) {
+                images.push(convert::Picture {
+                    png,
+                    x: r.x,
+                    y: r.y,
+                    w: r.w,
+                    h: r.h,
+                });
+            }
+        }
+        Ok(convert::PageInput {
+            width: g.view_w,
+            height: g.view_h,
+            glyphs,
+            images,
+        })
+    }
+
     fn form_fields(&mut self, id: DocId, page: u32) -> Result<Vec<FormField>> {
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
         if !doc.document.has_form() {
@@ -714,26 +854,42 @@ impl<'a> Worker<'a> {
         Ok(read_fields(&loaded.page, &loaded.geometry))
     }
 
-    fn set_form_field(&mut self, id: DocId, page: u32, index: u32, change: FieldChange) -> Result<Vec<FormField>> {
+    fn set_form_field(
+        &mut self,
+        id: DocId,
+        page: u32,
+        index: u32,
+        change: FieldChange,
+    ) -> Result<Vec<FormField>> {
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
         let loaded = doc.page(page)?;
         let bad = |why: &str| Error::BadRequest(why.to_owned());
-        let widget = loaded.page.widget(index).ok_or_else(|| bad("that is not a form field"))?;
+        let widget = loaded
+            .page
+            .widget(index)
+            .ok_or_else(|| bad("that is not a form field"))?;
         if widget.flags & pdfium::FIELD_FLAG_READONLY != 0 {
             return Err(bad("this field cannot be changed"));
         }
         let page_ref = &loaded.page;
         let ok = match (widget.kind, change) {
             (pdfium::FIELD_TEXT, FieldChange::Text(text)) => page_ref.set_widget_text(index, &text),
-            (pdfium::FIELD_COMBO, FieldChange::Text(text)) if widget.flags & pdfium::FIELD_FLAG_COMBO_EDIT != 0 => {
+            (pdfium::FIELD_COMBO, FieldChange::Text(text))
+                if widget.flags & pdfium::FIELD_FLAG_COMBO_EDIT != 0 =>
+            {
                 page_ref.set_widget_text(index, &text)
             }
-            (pdfium::FIELD_CHECKBOX, FieldChange::Checked(on)) => on == widget.checked || page_ref.click_widget(index),
+            (pdfium::FIELD_CHECKBOX, FieldChange::Checked(on)) => {
+                on == widget.checked || page_ref.click_widget(index)
+            }
             // An option button is switched off by choosing one of its partners.
-            (pdfium::FIELD_RADIO, FieldChange::Checked(true)) => widget.checked || page_ref.click_widget(index),
+            (pdfium::FIELD_RADIO, FieldChange::Checked(true)) => {
+                widget.checked || page_ref.click_widget(index)
+            }
             (pdfium::FIELD_COMBO | pdfium::FIELD_LIST, FieldChange::Select(picks)) => {
                 let count = widget.options.len() as u32;
-                let many = widget.kind == pdfium::FIELD_LIST && widget.flags & pdfium::FIELD_FLAG_MULTI_SELECT != 0;
+                let many = widget.kind == pdfium::FIELD_LIST
+                    && widget.flags & pdfium::FIELD_FLAG_MULTI_SELECT != 0;
                 if picks.iter().any(|p| *p >= count) || (!many && picks.len() != 1) {
                     return Err(bad("that choice is not on the list"));
                 }
@@ -970,7 +1126,11 @@ fn read_fields(page: &Page, geometry: &PageGeometry) -> Vec<FormField> {
                 rect: geometry.rect_to_view(&w.rect),
                 value: w.value,
                 checked: w.checked,
-                options: w.options.into_iter().map(|(label, selected)| FieldOption { label, selected }).collect(),
+                options: w
+                    .options
+                    .into_iter()
+                    .map(|(label, selected)| FieldOption { label, selected })
+                    .collect(),
                 read_only: w.flags & pdfium::FIELD_FLAG_READONLY != 0,
                 multiline: w.flags & pdfium::FIELD_FLAG_MULTILINE != 0,
                 password: w.flags & pdfium::FIELD_FLAG_PASSWORD != 0,

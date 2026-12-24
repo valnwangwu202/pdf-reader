@@ -21,7 +21,11 @@ const FPDF_ERR_PASSWORD: c_ulong = 4;
 const FPDF_ERR_SECURITY: c_ulong = 5;
 const FPDF_ANNOT: c_int = 0x01;
 const FPDF_REVERSE_BYTE_ORDER: c_int = 0x10;
+const FPDFBITMAP_GRAY: c_int = 1;
+const FPDFBITMAP_BGR: c_int = 2;
+const FPDFBITMAP_BGRX: c_int = 3;
 const FPDFBITMAP_BGRA: c_int = 4;
+const PAGEOBJ_IMAGE: c_int = 3;
 const PDFACTION_GOTO: c_ulong = 1;
 const PDFACTION_URI: c_ulong = 3;
 const PDFDEST_VIEW_XYZ: c_ulong = 1;
@@ -191,7 +195,15 @@ pub struct Document<'a> {
 
 // PDFium calls these while a form is being filled in. Nothing is on screen at that
 // moment (the app redraws the page afterwards), so they have nothing to do.
-unsafe extern "C" fn form_invalidate(_: *mut FPDF_FORMFILLINFO, _: FPDF_PAGE, _: f64, _: f64, _: f64, _: f64) {}
+unsafe extern "C" fn form_invalidate(
+    _: *mut FPDF_FORMFILLINFO,
+    _: FPDF_PAGE,
+    _: f64,
+    _: f64,
+    _: f64,
+    _: f64,
+) {
+}
 unsafe extern "C" fn form_set_cursor(_: *mut FPDF_FORMFILLINFO, _: c_int) {}
 unsafe extern "C" fn form_kill_timer(_: *mut FPDF_FORMFILLINFO, _: c_int) {}
 unsafe extern "C" fn form_on_change(_: *mut FPDF_FORMFILLINFO) {}
@@ -255,7 +267,10 @@ impl<'a> Document<'a> {
         info.FFI_SetCursor = Some(form_set_cursor);
         info.FFI_KillTimer = Some(form_kill_timer);
         info.FFI_OnChange = Some(form_on_change);
-        let form = unsafe { self.lib.FPDFDOC_InitFormFillEnvironment(self.handle, &mut *info) };
+        let form = unsafe {
+            self.lib
+                .FPDFDOC_InitFormFillEnvironment(self.handle, &mut *info)
+        };
         if !form.is_null() {
             // The app marks fillable boxes itself, so PDFium's own tint is switched off.
             unsafe { self.lib.FPDF_RemoveFormFieldHighlight(form) };
@@ -594,6 +609,25 @@ pub struct Page<'a> {
     form: FPDF_FORMHANDLE,
 }
 
+/// One character and how it is set, in user space.
+pub struct StyledChar {
+    pub ch: char,
+    /// Added by PDFium (a line break or an inferred space); it has no box.
+    pub generated: bool,
+    pub rect: UserRect,
+    /// Where the character sits on its baseline.
+    pub origin: (f32, f32),
+    pub size: f32,
+    /// 400 is regular and 700 bold; -1 when the font does not say.
+    pub weight: c_int,
+    /// Font descriptor flags from the PDF: 1 fixed pitch, 2 serif, 64 italic, 262144 force bold.
+    pub flags: c_int,
+    pub font: String,
+    pub color: [u8; 3],
+    /// Rotation of the character in radians; 0 for ordinary upright text.
+    pub angle: f32,
+}
+
 /// One control of a fillable form, as PDFium describes it.
 pub struct Widget {
     pub kind: c_int,
@@ -723,6 +757,179 @@ impl<'a> Page<'a> {
         Some(out)
     }
 
+    /// Every character with how it is set: font, size, weight, slant and colour.
+    /// Used to rebuild the page as an editable document.
+    pub fn styled_chars(&self) -> Option<Vec<StyledChar>> {
+        let text = unsafe { self.lib.FPDFText_LoadPage(self.handle) };
+        if text.is_null() {
+            return None;
+        }
+        let lib = self.lib;
+        let count = unsafe { lib.FPDFText_CountChars(text) }.max(0);
+        let mut out = Vec::with_capacity(count as usize);
+        // Neighbouring characters nearly always share a font, so its name is read once per run.
+        let mut last_font: Option<(String, c_int, c_int, u32)> = None;
+        for i in 0..count {
+            let code = unsafe { lib.FPDFText_GetUnicode(text, i) };
+            let ch = char::from_u32(code as u32)
+                .filter(|c| *c != '\0')
+                .unwrap_or('\u{FFFD}');
+            let generated = unsafe { lib.FPDFText_IsGenerated(text, i) } == 1;
+            let mut rect = zero_rect();
+            let ok = unsafe { lib.FPDFText_GetLooseCharBox(text, i, &mut rect) };
+            let rect = if ok != 0 {
+                UserRect::from_raw(&rect)
+            } else {
+                UserRect::default()
+            };
+            let (mut ox, mut oy) = (0.0f64, 0.0f64);
+            unsafe { lib.FPDFText_GetCharOrigin(text, i, &mut ox, &mut oy) };
+            // The nominal size is often 1 with the real size carried by the text matrix,
+            // so the two are multiplied to get what is seen on the page.
+            let nominal = unsafe { lib.FPDFText_GetFontSize(text, i) } as f32;
+            let mut matrix = FS_MATRIX {
+                a: 1.0,
+                b: 0.0,
+                c: 0.0,
+                d: 1.0,
+                e: 0.0,
+                f: 0.0,
+            };
+            let has_matrix = unsafe { lib.FPDFText_GetMatrix(text, i, &mut matrix) } != 0;
+            let stretch = if has_matrix {
+                (matrix.c * matrix.c + matrix.d * matrix.d).sqrt()
+            } else {
+                1.0
+            };
+            let size = if stretch > 0.0 {
+                nominal * stretch
+            } else {
+                nominal
+            };
+            let weight = unsafe { lib.FPDFText_GetFontWeight(text, i) };
+            let mut flags: c_int = 0;
+            let name_len =
+                unsafe { lib.FPDFText_GetFontInfo(text, i, std::ptr::null_mut(), 0, &mut flags) };
+            let key = (weight, flags, name_len as u32);
+            let font = match &last_font {
+                Some((name, w, f, n)) if (*w, *f, *n) == key => name.clone(),
+                _ => {
+                    let mut buf = vec![0u8; name_len as usize];
+                    if name_len > 0 {
+                        unsafe {
+                            lib.FPDFText_GetFontInfo(
+                                text,
+                                i,
+                                buf.as_mut_ptr().cast(),
+                                name_len,
+                                &mut flags,
+                            )
+                        };
+                    }
+                    let name = String::from_utf8_lossy(&buf)
+                        .trim_end_matches('\0')
+                        .to_owned();
+                    last_font = Some((name.clone(), weight, flags, name_len as u32));
+                    name
+                }
+            };
+            let (mut r, mut g, mut b, mut a): (c_uint, c_uint, c_uint, c_uint) = (0, 0, 0, 255);
+            unsafe { lib.FPDFText_GetFillColor(text, i, &mut r, &mut g, &mut b, &mut a) };
+            let angle = unsafe { lib.FPDFText_GetCharAngle(text, i) };
+            out.push(StyledChar {
+                ch,
+                generated,
+                rect,
+                origin: (ox as f32, oy as f32),
+                size,
+                weight,
+                flags,
+                font,
+                color: [r as u8, g as u8, b as u8],
+                angle,
+            });
+        }
+        unsafe { lib.FPDFText_ClosePage(text) };
+        Some(out)
+    }
+
+    /// The pictures placed on the page: where each sits (user space) and its pixels as
+    /// RGBA, drawn the way the page shows it (masks and colour corrections applied).
+    pub fn images(
+        &self,
+        doc: &Document<'a>,
+        max_pixels: usize,
+    ) -> Vec<(UserRect, u32, u32, Vec<u8>)> {
+        let lib = self.lib;
+        let mut out = Vec::new();
+        let count = unsafe { lib.FPDFPage_CountObjects(self.handle) }.max(0);
+        for i in 0..count {
+            let object = unsafe { lib.FPDFPage_GetObject(self.handle, i) };
+            if object.is_null() || unsafe { lib.FPDFPageObj_GetType(object) } != PAGEOBJ_IMAGE {
+                continue;
+            }
+            let (mut l, mut b, mut r, mut t) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            if unsafe { lib.FPDFPageObj_GetBounds(object, &mut l, &mut b, &mut r, &mut t) } == 0 {
+                continue;
+            }
+            let bitmap =
+                unsafe { lib.FPDFImageObj_GetRenderedBitmap(doc.handle, self.handle, object) };
+            if bitmap.is_null() {
+                continue;
+            }
+            let (w, h, stride, format) = unsafe {
+                (
+                    lib.FPDFBitmap_GetWidth(bitmap).max(0) as usize,
+                    lib.FPDFBitmap_GetHeight(bitmap).max(0) as usize,
+                    lib.FPDFBitmap_GetStride(bitmap).max(0) as usize,
+                    lib.FPDFBitmap_GetFormat(bitmap),
+                )
+            };
+            let buffer = unsafe { lib.FPDFBitmap_GetBuffer(bitmap) } as *const u8;
+            let bytes_per_pixel = match format {
+                FPDFBITMAP_GRAY => 1,
+                FPDFBITMAP_BGR => 3,
+                FPDFBITMAP_BGRX | FPDFBITMAP_BGRA => 4,
+                _ => 0,
+            };
+            if !buffer.is_null()
+                && bytes_per_pixel > 0
+                && w > 0
+                && h > 0
+                && w * h <= max_pixels
+                && stride >= w * bytes_per_pixel
+            {
+                // SAFETY: PDFium owns `stride * h` bytes at `buffer` until the bitmap is destroyed below.
+                let data = unsafe { std::slice::from_raw_parts(buffer, stride * h) };
+                let mut rgba = Vec::with_capacity(w * h * 4);
+                for row in data.chunks(stride).take(h) {
+                    for px in row[..w * bytes_per_pixel].chunks(bytes_per_pixel) {
+                        match format {
+                            FPDFBITMAP_GRAY => rgba.extend_from_slice(&[px[0], px[0], px[0], 255]),
+                            FPDFBITMAP_BGRA => {
+                                rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]])
+                            }
+                            _ => rgba.extend_from_slice(&[px[2], px[1], px[0], 255]),
+                        }
+                    }
+                }
+                out.push((
+                    UserRect {
+                        left: l,
+                        bottom: b,
+                        right: r,
+                        top: t,
+                    },
+                    w as u32,
+                    h as u32,
+                    rgba,
+                ));
+            }
+            unsafe { lib.FPDFBitmap_Destroy(bitmap) };
+        }
+        out
+    }
+
     pub fn links(&self, doc: &Document<'a>) -> Vec<(UserRect, Target)> {
         let mut out = Vec::new();
         let mut pos: c_int = 0;
@@ -761,16 +968,27 @@ impl<'a> Page<'a> {
         }
         let options = (0..unsafe { lib.FPDFAnnot_GetOptionCount(form, a) }.max(0))
             .map(|i| {
-                let label = utf16_out(|buf, len| unsafe { lib.FPDFAnnot_GetOptionLabel(form, a, i, buf.cast(), len) });
-                (label, unsafe { lib.FPDFAnnot_IsOptionSelected(form, a, i) } != 0)
+                let label = utf16_out(|buf, len| unsafe {
+                    lib.FPDFAnnot_GetOptionLabel(form, a, i, buf.cast(), len)
+                });
+                (
+                    label,
+                    unsafe { lib.FPDFAnnot_IsOptionSelected(form, a, i) } != 0,
+                )
             })
             .collect();
         Some(Widget {
             kind,
             flags: unsafe { lib.FPDFAnnot_GetFormFieldFlags(form, a) },
-            name: utf16_out(|buf, len| unsafe { lib.FPDFAnnot_GetFormFieldName(form, a, buf.cast(), len) }),
-            label: utf16_out(|buf, len| unsafe { lib.FPDFAnnot_GetFormFieldAlternateName(form, a, buf.cast(), len) }),
-            value: utf16_out(|buf, len| unsafe { lib.FPDFAnnot_GetFormFieldValue(form, a, buf.cast(), len) }),
+            name: utf16_out(|buf, len| unsafe {
+                lib.FPDFAnnot_GetFormFieldName(form, a, buf.cast(), len)
+            }),
+            label: utf16_out(|buf, len| unsafe {
+                lib.FPDFAnnot_GetFormFieldAlternateName(form, a, buf.cast(), len)
+            }),
+            value: utf16_out(|buf, len| unsafe {
+                lib.FPDFAnnot_GetFormFieldValue(form, a, buf.cast(), len)
+            }),
             checked: unsafe { lib.FPDFAnnot_IsChecked(form, a) } != 0,
             options,
             rect: annot.rect(),
@@ -779,14 +997,17 @@ impl<'a> Page<'a> {
 
     /// Replaces what is typed in a text box or an editable drop-down.
     pub fn set_widget_text(&self, index: u32, text: &str) -> bool {
-        let Some(annot) = self.annotation(index) else { return false };
+        let Some(annot) = self.annotation(index) else {
+            return false;
+        };
         let text = wide(text);
         unsafe {
             if self.form.is_null() || self.lib.FORM_SetFocusedAnnot(self.form, annot.handle) == 0 {
                 return false;
             }
             self.lib.FORM_SelectAllText(self.form, self.handle);
-            self.lib.FORM_ReplaceSelection(self.form, self.handle, text.as_ptr());
+            self.lib
+                .FORM_ReplaceSelection(self.form, self.handle, text.as_ptr());
             // Leaving the box is what makes PDFium keep the new words and redraw the box.
             self.lib.FORM_ForceToKillFocus(self.form);
         }
@@ -795,12 +1016,17 @@ impl<'a> Page<'a> {
 
     /// Clicks a tick box or option button, as a mouse would.
     pub fn click_widget(&self, index: u32) -> bool {
-        let Some(annot) = self.annotation(index) else { return false };
+        let Some(annot) = self.annotation(index) else {
+            return false;
+        };
         if self.form.is_null() {
             return false;
         }
         let r = annot.rect();
-        let (x, y) = (f64::from(r.left + r.right) / 2.0, f64::from(r.bottom + r.top) / 2.0);
+        let (x, y) = (
+            f64::from(r.left + r.right) / 2.0,
+            f64::from(r.bottom + r.top) / 2.0,
+        );
         unsafe {
             self.lib.FORM_OnMouseMove(self.form, self.handle, 0, x, y);
             self.lib.FORM_OnLButtonDown(self.form, self.handle, 0, x, y);
@@ -812,12 +1038,19 @@ impl<'a> Page<'a> {
 
     /// Picks (or unpicks) one choice of a drop-down or list.
     pub fn select_widget_option(&self, index: u32, option: u32, selected: bool) -> bool {
-        let Some(annot) = self.annotation(index) else { return false };
+        let Some(annot) = self.annotation(index) else {
+            return false;
+        };
         unsafe {
             if self.form.is_null() || self.lib.FORM_SetFocusedAnnot(self.form, annot.handle) == 0 {
                 return false;
             }
-            let ok = self.lib.FORM_SetIndexSelected(self.form, self.handle, option as c_int, FPDF_BOOL::from(selected)) != 0;
+            let ok = self.lib.FORM_SetIndexSelected(
+                self.form,
+                self.handle,
+                option as c_int,
+                FPDF_BOOL::from(selected),
+            ) != 0;
             self.lib.FORM_ForceToKillFocus(self.form);
             ok
         }

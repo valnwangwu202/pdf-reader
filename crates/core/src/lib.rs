@@ -2,6 +2,7 @@
 //! searching and reading bookmarks. It has no dependency on the user interface.
 
 mod annotations;
+pub mod convert;
 mod engine;
 mod error;
 mod geometry;

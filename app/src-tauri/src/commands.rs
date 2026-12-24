@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use pdf_core::{
-    Annotation, AnnotationDraft, CancelToken, FieldChange, FormField, DocId, DocInfo, Error, LinkInfo, OutlineItem,
-    PageEdit, PageText, Priority, SearchHit, SearchOptions, TileRequest,
+    Annotation, AnnotationDraft, CancelToken, DocId, DocInfo, Error, FieldChange, FormField,
+    LinkInfo, OutlineItem, PageEdit, PageText, Priority, SearchHit, SearchOptions, TileRequest,
 };
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
@@ -196,14 +196,24 @@ pub async fn save_document(
 
 /// The fillable form controls on a page.
 #[tauri::command]
-pub async fn form_fields(state: State<'_, AppState>, doc: DocId, page: u32) -> CmdResult<Vec<FormField>> {
+pub async fn form_fields(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+) -> CmdResult<Vec<FormField>> {
     let engine = state.engine.clone();
     blocking(move || engine.form_fields(doc, page)).await
 }
 
 /// Fills in one form control; returns the page's controls as they are afterwards.
 #[tauri::command]
-pub async fn set_form_field(state: State<'_, AppState>, doc: DocId, page: u32, index: u32, change: FieldChange) -> CmdResult<Vec<FormField>> {
+pub async fn set_form_field(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+    index: u32,
+    change: FieldChange,
+) -> CmdResult<Vec<FormField>> {
     let engine = state.engine.clone();
     blocking(move || engine.set_form_field(doc, page, index, change)).await
 }

@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+flate2 = "1.1.11"
 pdfium-render = { version = "0.9.8", default-features = false, features = ["pdfium_latest", "thread_safe", "image_latest"] }
+png = "0.18.1"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
