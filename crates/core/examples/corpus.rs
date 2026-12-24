@@ -1,7 +1,10 @@
 //! Opens every PDF in a folder and exercises the reader on it: render, text, links,
 //! bookmarks and search. Prints one line per file so a crash names its culprit.
 //!
-//!   cargo run --release -p pdf-core --example corpus -- <pdfium dir> <folder of PDFs>
+//!   cargo run --release -p pdf-core --example corpus -- <pdfium dir> <folder of PDFs> [--edit]
+//!
+//! With --edit it also removes, restores and removes again the first annotation of each
+//! file, saves a copy and checks the copy; the files in the folder are never changed.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -15,6 +18,7 @@ fn main() {
         eprintln!("usage: corpus <pdfium dir> <folder of PDFs>");
         std::process::exit(2);
     };
+    let edit = args.next().is_some_and(|a| a == "--edit");
     let engine = Engine::start(&PathBuf::from(pdfium)).expect("PDFium should load");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&folder)
         .expect("folder should be readable")
@@ -24,6 +28,8 @@ fn main() {
     files.sort();
 
     let (mut opened, mut refused, mut problems) = (0, 0, 0);
+    let mut annotations = 0;
+    let mut edited = 0;
     let mut slowest = (0u128, String::new());
     for path in &files {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -56,11 +62,35 @@ fn main() {
                 }
                 Err(e) => notes.push(format!("page {} text: {e}", page + 1)),
             }
+            match engine.annotations(info.id, page) {
+                Ok(list) => annotations += list.len(),
+                Err(e) => notes.push(format!("page {} annotations: {e}", page + 1)),
+            }
             if let Err(e) = engine.page_links(info.id, page) {
                 notes.push(format!("page {} links: {e}", page + 1));
             }
             if let Err(e) = engine.search_page(info.id, page, "the", SearchOptions::default(), CancelToken::new()) {
                 notes.push(format!("page {} search: {e}", page + 1));
+            }
+        }
+        // With --edit: remove the first annotation, save a copy, and check the copy agrees.
+        if edit {
+            if let Ok(list) = engine.annotations(info.id, 0) {
+                if let Some(first) = list.first() {
+                    let copy = std::env::temp_dir().join(format!("corpus-edit-{}.pdf", std::process::id()));
+                    let outcome = engine
+                        .remove_annotation(info.id, 0, &first.id)
+                        .and_then(|()| engine.add_annotation(info.id, 0, first.draft.clone(), Some(first.id.clone())))
+                        .and_then(|_| engine.remove_annotation(info.id, 0, &first.id))
+                        .and_then(|()| engine.save(info.id, Some(copy.clone())))
+                        .and_then(|_| engine.annotations(info.id, 0));
+                    match outcome {
+                        Ok(after) if after.len() + 1 == list.len() => edited += 1,
+                        Ok(after) => notes.push(format!("edit: {} annotations became {}", list.len(), after.len())),
+                        Err(e) => notes.push(format!("edit: {e}")),
+                    }
+                    std::fs::remove_file(&copy).ok();
+                }
             }
         }
         if let Err(e) = engine.outline(info.id) {
@@ -80,7 +110,7 @@ fn main() {
         }
     }
     println!(
-        "\n{} files: {opened} opened ({problems} with problems), {refused} not opened. Slowest: {} at {} ms.",
+        "\n{} files: {opened} opened ({problems} with problems), {refused} not opened, {annotations} annotations read, {edited} files edited and saved. Slowest: {} at {} ms.",
         files.len(),
         slowest.1,
         slowest.0
