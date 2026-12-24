@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "PDF Reader",
+  "productName": "Inkwell",
   "version": "0.9.0",
   "identifier": "io.github.valnwangwu202.pdfreader",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "PDF Reader",
+        "title": "Inkwell",
         "width": 1200,
         "height": 850,
         "minWidth": 480,

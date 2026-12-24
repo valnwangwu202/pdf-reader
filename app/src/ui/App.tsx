@@ -369,7 +369,7 @@ export function App() {
   const active = tabs.find((t) => t.key === activeKey) ?? null;
 
   useEffect(() => {
-    const title = active ? `${active.doc.title || fileName(active.path)} - PDF Reader` : "PDF Reader";
+    const title = active ? `${active.doc.title || fileName(active.path)} - Inkwell` : "Inkwell";
     document.title = title;
     void getCurrentWindow().setTitle(title).catch(() => undefined);
   }, [active]);

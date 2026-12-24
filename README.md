@@ -1,4 +1,4 @@
-# PDF Reader
+# Inkwell
 
 A lightweight desktop PDF reader and editor. It runs entirely on your computer:
 no account, no cloud, no background services, nothing to pay for.

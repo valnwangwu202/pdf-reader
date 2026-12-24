@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Backend } from "../backend";
 import { fileName, folderName } from "../lib/storage";
 import { thumbOf, wantThumbs } from "../lib/thumbs";
+import logo from "../assets/logo.svg";
 import { IconClose, IconLock, IconOpen } from "./icons";
 
 interface Props {
@@ -37,7 +38,8 @@ export function Home({ backend, recent, open, onOpen, onChoose, onRemove }: Prop
   const fresh = suggested.filter((path) => !recent.includes(path)).slice(0, 8);
   return (
     <div className="welcome home">
-      <h1>PDF Reader</h1>
+      <img className="home-logo" src={logo} alt="" width={72} height={72} />
+      <h1>Inkwell</h1>
       <p>Open a PDF to get started, or drop one anywhere on this window.</p>
       <button className="primary" onClick={onChoose}>
         <IconOpen /> Open a PDF

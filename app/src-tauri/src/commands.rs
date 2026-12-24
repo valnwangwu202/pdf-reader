@@ -63,7 +63,7 @@ pub async fn new_window(app: tauri::AppHandle, path: Option<String>, x: Option<f
         }
     }
     let window = tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(address.into()))
-        .title("PDF Reader")
+        .title("Inkwell")
         .inner_size(1200.0, 850.0)
         .min_inner_size(480.0, 360.0);
     // On Windows a trackpad pinch only reaches the page when the web view's own zoom
