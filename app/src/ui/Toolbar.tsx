@@ -6,6 +6,7 @@ import {
   IconMinus,
   IconPlus,
   IconPrint,
+  IconReadText,
   IconWord,
   IconSearch,
   IconSidebar,
@@ -17,6 +18,10 @@ interface Props {
   editing: boolean;
   /** Turn "Edit PDF" on or off. */
   onEdit(): void;
+  /** Set for a scanned document: reads its words so they can be searched and copied. */
+  onReadText?: () => void;
+  /** Progress while reading, such as "3 of 12"; null when idle. */
+  reading?: string | null;
   /** Save the document as a Word file. */
   onWord(): void;
   /** Folded away to leave more room for the page. */
@@ -150,6 +155,17 @@ export function Toolbar(props: Props) {
         <span>Edit PDF</span>
       </button>
       <div className="tool-spacer" />
+      {props.onReadText && (
+        <button
+          className={props.reading ? "tool read-button busy" : "tool read-button"}
+          onClick={props.onReadText}
+          disabled={!!props.reading}
+          title="This is a scan. Read its text so it can be searched, copied and converted"
+        >
+          <IconReadText />
+          <span>{props.reading ? `Reading ${props.reading}` : "Read text"}</span>
+        </button>
+      )}
       <button
         className="tool word-button"
         onClick={props.onWord}

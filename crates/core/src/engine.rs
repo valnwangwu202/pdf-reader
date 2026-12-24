@@ -159,6 +159,7 @@ enum Request {
     },
     TextLines { doc: DocId, page: u32, reply: Reply<Vec<TextLine>> },
     ScanPicture { doc: DocId, page: u32, reply: Reply<Option<(ocr::GrayImage, f32)>> },
+    LooksScanned { doc: DocId, reply: Reply<bool> },
     AddHiddenText { doc: DocId, page: u32, lines: Vec<ocr::HiddenLine>, reply: Reply<u32> },
     EditText { doc: DocId, page: u32, edit: TextEdit, reply: Reply<TextEditResult> },
     AddText { doc: DocId, page: u32, text: NewText, reply: Reply<TextEditResult> },
@@ -412,6 +413,12 @@ impl Engine {
         self.call(Priority::Background, |reply| Request::ScanPicture { doc, page, reply })
     }
 
+    /// Whether the document seems to be a scan: one of its first pages is a picture
+    /// with no text of its own.
+    pub fn looks_scanned(&self, doc: DocId) -> Result<bool> {
+        self.call(Priority::Background, |reply| Request::LooksScanned { doc, reply })
+    }
+
     /// Sets words on a page invisibly, over the picture of them. Returns how many were set.
     pub fn add_hidden_text(&self, doc: DocId, page: u32, lines: Vec<ocr::HiddenLine>) -> Result<u32> {
         self.call(Priority::Background, |reply| Request::AddHiddenText { doc, page, lines, reply })
@@ -561,6 +568,13 @@ fn set_in_installed_font(
         }
     }
     attempt(&[], false)?.map_err(|_| Error::Engine("the text could not be set".into()))
+}
+
+/// A scan is one picture over most of the page, with next to no text of its own.
+fn is_scan(loaded: &LoadedPage) -> bool {
+    let g = &loaded.geometry;
+    let letters = loaded.page.text_pieces().iter().map(|p| p.drawn.chars().filter(|c| !c.is_whitespace()).count()).sum::<usize>();
+    letters <= 8 && loaded.page.largest_picture_share(g.view_w, g.view_h) >= 0.5
 }
 
 impl Drop for OpenDoc<'_> {
@@ -769,6 +783,9 @@ impl<'a> Worker<'a> {
             Request::ScanPicture { doc, page, reply } => {
                 let _ = reply.send(self.scan_picture(doc, page));
             }
+            Request::LooksScanned { doc, reply } => {
+                let _ = reply.send(self.looks_scanned(doc));
+            }
             Request::AddHiddenText { doc, page, lines, reply } => {
                 let _ = reply.send(self.add_hidden_text(doc, page, lines));
             }
@@ -898,9 +915,7 @@ impl<'a> Worker<'a> {
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
         let loaded = doc.page(page)?;
         let g = &loaded.geometry;
-        let letters = loaded.page.text_pieces().iter().map(|p| p.drawn.chars().filter(|c| !c.is_whitespace()).count()).sum::<usize>();
-        // A scan is one picture over most of the page, with next to no text of its own.
-        if letters > 8 || loaded.page.largest_picture_share(g.view_w, g.view_h) < 0.5 {
+        if !is_scan(loaded) {
             return Ok(None);
         }
         // 300 dots to the inch reads well; very large pages are held to a sensible size.
@@ -914,6 +929,16 @@ impl<'a> Worker<'a> {
         Ok(Some((ocr::GrayImage { width: w as u32, height: h as u32, pixels }, scale)))
     }
 
+    fn looks_scanned(&mut self, id: DocId) -> Result<bool> {
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        for page in 0..doc.page_count.min(5) {
+            if is_scan(doc.page(page)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn add_hidden_text(&mut self, id: DocId, page: u32, lines: Vec<ocr::HiddenLine>) -> Result<u32> {
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
         doc.page(page)?;
@@ -921,7 +946,8 @@ impl<'a> Worker<'a> {
         let g = &loaded.geometry;
         let mut set = 0;
         for line in &lines {
-            for (text, x, width) in &line.words {
+            let last = line.words.len().saturating_sub(1);
+            for (index, (text, x, width)) in line.words.iter().enumerate() {
                 let text = textedit::clean(text);
                 if text.is_empty() || *width <= 0.0 {
                     continue;
@@ -942,7 +968,7 @@ impl<'a> Worker<'a> {
                     })
                 };
                 let base = g.text_matrix(*x, line.baseline);
-                let placed = loaded.page.add_hidden_text(&doc.document, font, line.size, &text, |left, right| {
+                let placed = loaded.page.add_hidden_text(&doc.document, font, line.size, &text, index != last, |left, right| {
                     // Stretched sideways so the word covers exactly the word in the picture.
                     let k = width / (right - left);
                     [base[0] * k, base[1] * k, base[2], base[3], base[4] - base[0] * k * left, base[5] - base[1] * k * left]
@@ -1162,11 +1188,17 @@ impl<'a> Worker<'a> {
                 }
             })
             .collect();
+        // A scanned page that has been read is a picture of words with the words set
+        // invisibly over it; the words go into the document, so the picture stays out.
+        let read_scan = loaded.page.text_pieces().iter().any(|p| p.invisible);
         let mut images = Vec::new();
         for (rect, w, h, rgba) in loaded.page.images(&doc.document, 40_000_000) {
             let r = g.rect_to_view(&rect);
             // Specks and hairlines are decoration, not pictures worth carrying over.
             if r.w < 12.0 || r.h < 12.0 {
+                continue;
+            }
+            if read_scan && r.w * r.h >= g.view_w * g.view_h * 0.5 {
                 continue;
             }
             if let Some(png) = convert::encode_png(w, h, &rgba) {

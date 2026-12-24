@@ -180,7 +180,7 @@ fn a_chosen_font_size_and_colour_are_applied() {
     assert_eq!(result.substituted, None, "the font asked for was used");
     let changed = result.lines.iter().find(|l| l.text == "Big red words").unwrap();
     assert_eq!(changed.font, family, "the font is named as the computer lists it");
-    assert!((changed.size - line.size * 2.0).abs() < 0.11);
+    assert!((changed.size - line.size * 2.0).abs() < 0.11, "size {} for twice {}", changed.size, line.size);
     assert_eq!(changed.color, "#c00000");
     assert!(changed.bold && changed.italic);
     // Taking bold and italic off again stands the letters back up.
@@ -256,6 +256,7 @@ fn spaces_and_hyphens_read_back_plainly_whatever_the_font() {
         let line = result.lines.iter().find(|l| l.text == text).unwrap_or_else(|| panic!("{family}: {:?}", result.lines.iter().map(|l| &l.text).collect::<Vec<_>>()));
         assert!(line.bold, "{family} in bold");
         assert!(line.italic, "{family} in italic");
+        assert!((line.size - 9.0).abs() < 0.11, "{family}: size {} for 9", line.size);
         y += 10.0;
         if y > 760.0 {
             break;

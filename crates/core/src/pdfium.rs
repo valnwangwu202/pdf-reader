@@ -969,7 +969,10 @@ impl<'a> Page<'a> {
             unsafe { lib.FPDFTextObj_GetFontSize(object, &mut nominal) };
             let mut m = FS_MATRIX { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
             unsafe { lib.FPDFPageObj_GetMatrix(object, &mut m) };
-            let stretch = (m.c * m.c + m.d * m.d).sqrt();
+            // How tall the matrix makes the letters, measured square to the baseline, so
+            // letters that lean (a made-up italic) are not counted as larger.
+            let along = (m.a * m.a + m.b * m.b).sqrt();
+            let stretch = if along > 0.0 { (m.a * m.d - m.b * m.c).abs() / along } else { (m.c * m.c + m.d * m.d).sqrt() };
             let font = unsafe { lib.FPDFTextObj_GetFont(object) };
             let mut name = vec![0u8; 256];
             let len = unsafe { lib.FPDFFont_GetBaseFontName(font, name.as_mut_ptr().cast(), name.len()) };
@@ -1093,7 +1096,9 @@ impl<'a> Page<'a> {
     /// the picture of the page is what is seen. `font` None means the standard Helvetica.
     /// `place` is given the left and right edges of the word as it would be drawn at the
     /// origin, and answers with the matrix that puts it where it belongs.
-    pub fn add_hidden_text(&self, doc: &Document<'a>, font: Option<usize>, size: f32, text: &str, place: impl FnOnce(f32, f32) -> [f32; 6]) -> bool {
+    /// With `space_after`, a space follows the word in the text (taking no room in the
+    /// measurement), so that words read back apart however close the picture has them.
+    pub fn add_hidden_text(&self, doc: &Document<'a>, font: Option<usize>, size: f32, text: &str, space_after: bool, place: impl FnOnce(f32, f32) -> [f32; 6]) -> bool {
         const RENDER_INVISIBLE: i32 = 3;
         let lib = self.lib;
         let made = match font {
@@ -1110,6 +1115,7 @@ impl<'a> Page<'a> {
                 && lib.FPDFPageObj_GetBounds(made, &mut l, &mut b, &mut r, &mut t) != 0
                 && r > l
                 && lib.FPDFTextObj_SetTextRenderMode(made, RENDER_INVISIBLE as _) != 0
+                && (!space_after || lib.FPDFText_SetText(made, wide(&format!("{text} ")).as_ptr()) != 0)
         };
         if !ok {
             unsafe { lib.FPDFPageObj_Destroy(made) };

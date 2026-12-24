@@ -277,6 +277,10 @@ export interface Backend {
   saveDocument(doc: number, path?: string): Promise<DocInfo>;
   /** Writes the document as an editable Word file (.docx). */
   exportWord(doc: DocInfo, path: string): Promise<void>;
+  /** Whether the document seems to be a scan with no text of its own. */
+  looksScanned(doc: number): Promise<boolean>;
+  /** Reads the words off scanned pages so they can be searched and copied. */
+  readScans(doc: DocInfo, onProgress: (pagesDone: number) => void): Promise<{ pagesRead: number; words: number }>;
   formFields(doc: number, page: number): Promise<FormField[]>;
   textLines(doc: number, page: number): Promise<TextLine[]>;
   editText(doc: number, page: number, edit: TextEdit): Promise<TextEditResult>;
@@ -316,6 +320,12 @@ export const backend: Backend = {
   removeAnnotation: (doc, page, id) => invoke("remove_annotation", { doc, page, id }),
   setAnnotationContents: (doc, page, id, contents) => invoke("set_annotation_contents", { doc, page, id, contents }),
   saveDocument: (doc, path) => invoke("save_document", { doc, path: path ?? null }),
+  looksScanned: (doc) => invoke("looks_scanned", { doc }),
+  readScans: (doc, onProgress) => {
+    const channel = new Channel<number>();
+    channel.onmessage = onProgress;
+    return invoke("read_scans", { doc: doc.id, pageCount: doc.pageCount, onProgress: channel });
+  },
   exportWord: (doc, path) => invoke("export_word", { doc: doc.id, pageCount: doc.pageCount, title: doc.title ?? "", path }),
   formFields: (doc, page) => invoke("form_fields", { doc, page }),
   textLines: (doc, page) => invoke("text_lines", { doc, page }),

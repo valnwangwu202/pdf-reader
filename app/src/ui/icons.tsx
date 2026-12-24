@@ -186,6 +186,11 @@ export const IconWord = () => (
     <path d="M13 3v5h5M8.500 12l1.200 5 2.300-4 2.300 4 1.200-5" />
   </Icon>
 );
+export const IconReadText = () => (
+  <Icon>
+    <path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M8 10h8M8 14h5" />
+  </Icon>
+);
 export const IconEdit = () => (
   <Icon>
     <path d="M4 20h4L19 9l-4-4L4 16zM13.500 6.500l4 4" />

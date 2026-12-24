@@ -466,6 +466,19 @@ export class Viewer {
     this.callbacks.onAnnotationSelect?.(next, next ? this.popupAnchor : null);
   }
 
+  /** Forgets what was read from the pages: their words have changed (a scan was read). */
+  textChanged(): void {
+    this.text.clear();
+    this.textReady.clear();
+    this.editLines.clear();
+    for (const view of this.pages.values()) {
+      void this.loadText(view.index).then(() => {
+        if (this.pages.get(view.index) === view) this.drawOverlay(view);
+      });
+      if (this.tool === "edit") this.loadEditLines(view);
+    }
+  }
+
   /** Redraws a page whose contents changed (an annotation was added or removed). */
   refreshPage(page: number): void {
     this.previews.invalidate(page);

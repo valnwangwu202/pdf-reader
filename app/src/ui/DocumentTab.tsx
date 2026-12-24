@@ -185,7 +185,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
       } catch (e) {
         const locked = isEngineError(e) && e.kind === "passwordRequired";
         callbacks.current.onNotice(
-          locked ? "That file is locked with a password. Open it on its own first and save a copy without the password." : `Could not change the pages: ${describeError(e)}`,
+          locked ? "That file is locked with a password, so its pages cannot be added yet." : `Could not change the pages: ${describeError(e)}`,
         );
         return false;
       }
@@ -211,6 +211,52 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
   );
 
   const [converting, setConverting] = useState(false);
+  // ---- scanned documents ----------------------------------------------------------
+
+  const [scanned, setScanned] = useState(false);
+  const [reading, setReading] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    setScanned(false);
+    void backend
+      .looksScanned(doc.id)
+      .then((yes) => {
+        if (!current) return;
+        setScanned(yes);
+        if (yes) callbacks.current.onNotice("This PDF is a scan. Press Read text in the toolbar to make it searchable.");
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [backend, doc]);
+
+  /** Reads the words off the scanned pages. Returns false if that could not be done. */
+  const readText = useCallback(async (): Promise<boolean> => {
+    if (reading) return false;
+    setReading(`1 of ${doc.pageCount}`);
+    try {
+      await viewer.current?.flushForms();
+      await store.settled();
+      const result = await backend.readScans(doc, (done) => setReading(`${Math.min(done + 1, doc.pageCount)} of ${doc.pageCount}`));
+      viewer.current?.textChanged();
+      setScanned(false);
+      if (result.pagesRead > 0) {
+        store.markChanged();
+        const pages = result.pagesRead === 1 ? "1 page" : `${result.pagesRead} pages`;
+        callbacks.current.onNotice(`Read ${pages}. The text can now be searched and copied. Save to keep it.`);
+      } else {
+        callbacks.current.onNotice("No words were found on the scanned pages.");
+      }
+      return true;
+    } catch (e) {
+      callbacks.current.onNotice(`Could not read the text: ${describeError(e)}`);
+      return false;
+    } finally {
+      setReading(null);
+    }
+  }, [backend, doc, reading, store]);
+
   const saveAsWord = useCallback(async () => {
     if (converting) return;
     const chosen = await saveDialog({ defaultPath: path.replace(/\.pdf$/i, "") + ".docx", filters: [{ name: "Word documents", extensions: ["docx"] }] });
@@ -220,6 +266,9 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
     try {
       await viewer.current?.flushForms();
       await store.settled();
+      // A scan has no words to convert until they have been read off its pages.
+      if (scanned && !(await readText())) return;
+      callbacks.current.onNotice("Converting to Word...");
       await backend.exportWord(doc, chosen);
       callbacks.current.onNotice("Saved as a Word document.");
     } catch (e) {
@@ -227,7 +276,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
     } finally {
       setConverting(false);
     }
-  }, [backend, converting, doc, path, store]);
+  }, [backend, converting, doc, path, store, scanned, readText]);
 
   const insertPages = useCallback(
     async (at: number) => {
@@ -415,6 +464,8 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
         }}
         onPrint={openPrint}
         onWord={() => void saveAsWord()}
+        onReadText={scanned ? () => void readText() : undefined}
+        reading={reading}
         editing={tool === "edit"}
         onEdit={() => {
           const starting = viewer.current?.getTool() !== "edit";

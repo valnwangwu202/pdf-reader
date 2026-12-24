@@ -1379,7 +1379,8 @@ textarea.field {
   }
 }
 
-.tool.edit-button {
+.tool.edit-button,
+.tool.read-button {
   display: flex;
   align-items: center;
   width: auto;

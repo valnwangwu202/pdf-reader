@@ -202,6 +202,26 @@ pub async fn export_word(state: State<'_, AppState>, doc: DocId, page_count: u32
     blocking(move || pdf_core::convert::export_docx(&engine, doc, page_count, &title, std::path::Path::new(&path), &CancelToken::new(), |_| {})).await
 }
 
+/// Whether the document seems to be a scan with no text of its own.
+#[tauri::command]
+pub async fn looks_scanned(state: State<'_, AppState>, doc: DocId) -> CmdResult<bool> {
+    let engine = state.engine.clone();
+    blocking(move || engine.looks_scanned(doc)).await
+}
+
+/// Reads the words off every scanned page and sets them invisibly on it, so the
+/// document can be searched, copied from and converted. Reports each page as it is done.
+#[tauri::command]
+pub async fn read_scans(state: State<'_, AppState>, doc: DocId, page_count: u32, on_progress: Channel<u32>) -> CmdResult<pdf_core::ocr::Summary> {
+    let engine = state.engine.clone();
+    blocking(move || {
+        pdf_core::ocr::run(&engine, doc, page_count, &CancelToken::new(), |done| {
+            let _ = on_progress.send(done);
+        })
+    })
+    .await
+}
+
 /// The fillable form controls on a page.
 #[tauri::command]
 pub async fn form_fields(

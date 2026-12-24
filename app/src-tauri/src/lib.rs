@@ -64,6 +64,8 @@ pub fn run() {
             commands::edit_pages,
             commands::export_word,
             commands::form_fields,
+            commands::looks_scanned,
+            commands::read_scans,
             commands::text_lines,
             commands::edit_text,
             commands::add_text,

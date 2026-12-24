@@ -38,6 +38,7 @@ fn engine() -> &'static Engine {
 fn only_pictures_of_text_are_offered_for_reading() {
     let e = engine();
     let scan = e.open(&copy_of("scan.pdf", "offer"), None).unwrap();
+    assert!(e.looks_scanned(scan.id).unwrap());
     let (image, scale) = e.scan_picture(scan.id, 0).unwrap().expect("a scanned page");
     assert!((scale - 300.0 / 72.0).abs() < 0.01);
     assert_eq!(image.pixels.len(), (image.width * image.height) as usize);
@@ -48,6 +49,7 @@ fn only_pictures_of_text_are_offered_for_reading() {
 
     // A page with real text is left alone, pictures or not.
     let typed = e.open(&copy_of("embedded-fonts.pdf", "offer"), None).unwrap();
+    assert!(!e.looks_scanned(typed.id).unwrap());
     for page in 0..typed.page_count {
         assert!(e.scan_picture(typed.id, page).unwrap().is_none());
     }
@@ -61,12 +63,14 @@ fn hidden_words_can_be_found_where_they_are_put() {
     let info = e.open(&path, None).unwrap();
     let lines = vec![
         ocr::HiddenLine { baseline: 120.0, size: 20.0, words: vec![("Tenancy".into(), 90.0, 80.0), ("Agreement".into(), 178.0, 105.0)] },
+        // Words whose boxes touch, as a reader sometimes gives them, still read apart.
+        ocr::HiddenLine { baseline: 200.0, size: 14.0, words: vec![("on".into(), 90.0, 14.0), ("3".into(), 104.0, 7.0), ("March".into(), 111.0, 36.0)] },
         ocr::HiddenLine { baseline: 300.0, size: 11.0, words: vec![("naïve".into(), 90.0, 26.0), ("Ελληνικά".into(), 120.0, 40.0), ("".into(), 170.0, 10.0)] },
     ];
     let set = e.add_hidden_text(info.id, 0, lines).unwrap();
-    assert!(set == 3 || set == 4, "the empty word is skipped; Greek needs a font that has it: {set}");
+    assert!(set == 6 || set == 7, "the empty word is skipped; Greek needs a font that has it: {set}");
     let text = e.page_text(info.id, 0).unwrap().text.clone();
-    assert!(text.contains("Tenancy Agreement") && text.contains("naïve"), "{text:?}");
+    assert!(text.contains("Tenancy Agreement") && text.contains("naïve") && text.contains("on 3 March"), "{text:?}");
 
     let hits = e.search_page(info.id, 0, "agreement", SearchOptions::default(), CancelToken::default()).unwrap();
     assert_eq!(hits.len(), 1);
@@ -116,6 +120,10 @@ fn a_scanned_document_becomes_searchable() {
     let (a, b) = (was[0].rects[0], is[0].rects[0]);
     assert!((a.x - b.x).abs() < 8.0 && (a.y + a.h / 2.0 - b.y - b.h / 2.0).abs() < 8.0 && (a.w - b.w).abs() < 10.0, "{a:?} against {b:?}");
     e.close(original.id).unwrap();
+
+    // For a Word file the words are what counts; the picture of the page stays behind.
+    let content = e.page_content(info.id, 0).unwrap();
+    assert!(content.glyphs.len() > 500 && content.images.is_empty(), "{} letters, {} pictures", content.glyphs.len(), content.images.len());
 
     // A second run finds nothing left to do.
     let second = ocr::run(e, info.id, info.page_count, &CancelToken::default(), |_| ()).unwrap();
