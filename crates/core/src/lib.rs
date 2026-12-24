@@ -1,9 +1,11 @@
 //! The PDF engine behind the app: opening documents, drawing pages, extracting text,
 //! searching and reading bookmarks. It has no dependency on the user interface.
 
+mod annotations;
 mod engine;
 mod error;
 mod geometry;
+mod pdfium;
 mod search;
 mod types;
 

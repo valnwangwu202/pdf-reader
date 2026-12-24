@@ -11,10 +11,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 
-use pdfium_render::prelude::*;
+use pdfium_render::prelude::{Pdfium, PdfiumLibraryBindingsAccessor};
 
+use crate::annotations;
 use crate::error::{Error, Result};
 use crate::geometry::PageGeometry;
+use crate::pdfium::{Document, Lib, OpenError, Page, Target};
 use crate::search;
 use crate::types::*;
 
@@ -24,6 +26,11 @@ pub const MAX_TILE_EDGE: u32 = 4096;
 const LEFT_PAD_POINTS: f32 = 32.0;
 /// How many parsed pages to keep per document.
 const PAGE_CACHE: usize = 12;
+
+// Permission bits from the PDF specification (table 22).
+const PERMISSION_PRINT: u32 = 1 << 2;
+const PERMISSION_COPY: u32 = 1 << 4;
+const PERMISSION_PRINT_HIGH_QUALITY: u32 = 1 << 11;
 
 /// A flag a caller can set to abandon a queued request that is no longer needed.
 #[derive(Debug, Clone, Default)]
@@ -61,6 +68,11 @@ enum Request {
     Search { doc: DocId, page: u32, query: String, options: SearchOptions, cancel: CancelToken, reply: Reply<Vec<SearchHit>> },
     ViewY { doc: DocId, page: u32, user_y: f32, reply: Reply<f32> },
     PageLabel { doc: DocId, page: u32, reply: Reply<Option<String>> },
+    Annotations { doc: DocId, page: u32, reply: Reply<Vec<Annotation>> },
+    AddAnnotation { doc: DocId, page: u32, draft: AnnotationDraft, id: Option<String>, reply: Reply<Annotation> },
+    RemoveAnnotation { doc: DocId, page: u32, id: String, reply: Reply<()> },
+    SetAnnotationContents { doc: DocId, page: u32, id: String, contents: String, reply: Reply<Annotation> },
+    Save { doc: DocId, path: Option<PathBuf>, reply: Reply<DocInfo> },
 }
 
 struct Job {
@@ -98,7 +110,7 @@ impl Engine {
                 };
                 let pdfium = Pdfium::new(bindings);
                 let _ = ready_tx.send(Ok(()));
-                Worker::new(&pdfium).run(rx);
+                Worker::new(pdfium.bindings()).run(rx);
             })
             .map_err(|e| Error::EngineUnavailable(e.to_string()))?;
 
@@ -157,11 +169,38 @@ impl Engine {
     pub fn page_label(&self, doc: DocId, page: u32) -> Result<Option<String>> {
         self.call(Priority::Background, |reply| Request::PageLabel { doc, page, reply })
     }
+
+    /// The annotations on a page that the app can show in its comments list and edit.
+    pub fn annotations(&self, doc: DocId, page: u32) -> Result<Vec<Annotation>> {
+        self.call(Priority::Visible, |reply| Request::Annotations { doc, page, reply })
+    }
+
+    /// Adds an annotation. Pass the id of a removed annotation to bring it back under
+    /// the same id (for undo, or for changing its look); otherwise a new id is made.
+    pub fn add_annotation(&self, doc: DocId, page: u32, draft: AnnotationDraft, id: Option<String>) -> Result<Annotation> {
+        self.call(Priority::Interactive, |reply| Request::AddAnnotation { doc, page, draft, id, reply })
+    }
+
+    pub fn remove_annotation(&self, doc: DocId, page: u32, id: &str) -> Result<()> {
+        let id = id.to_owned();
+        self.call(Priority::Interactive, |reply| Request::RemoveAnnotation { doc, page, id, reply })
+    }
+
+    pub fn set_annotation_contents(&self, doc: DocId, page: u32, id: &str, contents: &str) -> Result<Annotation> {
+        let (id, contents) = (id.to_owned(), contents.to_owned());
+        self.call(Priority::Interactive, |reply| Request::SetAnnotationContents { doc, page, id, contents, reply })
+    }
+
+    /// Writes the document with all changes to `path`, or over the file it was opened
+    /// from when `path` is `None`. The document stays open under the same id.
+    pub fn save(&self, doc: DocId, path: Option<PathBuf>) -> Result<DocInfo> {
+        self.call(Priority::Interactive, |reply| Request::Save { doc, path, reply })
+    }
 }
 
 struct LoadedPage<'a> {
     index: u32,
-    page: PdfPage<'a>,
+    page: Page<'a>,
     geometry: PageGeometry,
 }
 
@@ -171,7 +210,9 @@ struct OpenDoc<'a> {
     text: VecDeque<(u32, Arc<PageText>)>,
     search_text: HashMap<u32, Arc<search::SearchText>>,
     page_count: u32,
-    document: PdfDocument<'a>,
+    path: PathBuf,
+    password: Option<String>,
+    document: Document<'a>,
 }
 
 impl<'a> OpenDoc<'a> {
@@ -183,7 +224,7 @@ impl<'a> OpenDoc<'a> {
             let hit = self.pages.remove(pos).unwrap();
             self.pages.push_front(hit);
         } else {
-            let page = self.document.pages().get(index as PdfPageIndex).map_err(engine_err)?;
+            let page = self.document.load_page(index).ok_or_else(|| Error::Engine(format!("page {} could not be read", index + 1)))?;
             let geometry = PageGeometry::of(&page);
             self.pages.push_front(LoadedPage { index, page, geometry });
             self.pages.truncate(PAGE_CACHE);
@@ -204,14 +245,14 @@ impl<'a> OpenDoc<'a> {
 }
 
 struct Worker<'a> {
-    pdfium: &'a Pdfium,
+    lib: Lib<'a>,
     docs: HashMap<DocId, OpenDoc<'a>>,
     next_id: DocId,
 }
 
 impl<'a> Worker<'a> {
-    fn new(pdfium: &'a Pdfium) -> Self {
-        Worker { pdfium, docs: HashMap::new(), next_id: 1 }
+    fn new(lib: Lib<'a>) -> Self {
+        Worker { lib, docs: HashMap::new(), next_id: 1 }
     }
 
     fn run(mut self, rx: Receiver<Job>) {
@@ -275,76 +316,118 @@ impl<'a> Worker<'a> {
                     self.doc(doc).and_then(|d| d.page(page).map(|p| p.geometry.to_view(0.0, user_y).1)),
                 );
             }
+            Request::Annotations { doc, page, reply } => {
+                let _ = reply.send(self.doc(doc).and_then(|d| d.page(page).map(|p| annotations::list(&p.page, &p.geometry))));
+            }
+            Request::AddAnnotation { doc, page, draft, id, reply } => {
+                let id = id.unwrap_or_else(annotations::new_id);
+                let _ = reply.send(
+                    self.doc(doc).and_then(|d| d.page(page).and_then(|p| annotations::add(&p.page, &p.geometry, &draft, &id))),
+                );
+            }
+            Request::RemoveAnnotation { doc, page, id, reply } => {
+                let _ = reply.send(self.doc(doc).and_then(|d| d.page(page).and_then(|p| annotations::remove(&p.page, &id))));
+            }
+            Request::SetAnnotationContents { doc, page, id, contents, reply } => {
+                let _ = reply.send(
+                    self.doc(doc)
+                        .and_then(|d| d.page(page).and_then(|p| annotations::set_contents(&p.page, &p.geometry, &id, &contents))),
+                );
+            }
+            Request::Save { doc, path, reply } => {
+                let _ = reply.send(self.save(doc, path));
+            }
             Request::PageLabel { doc, page, reply } => {
                 let _ = reply.send(
-                    self.doc(doc).and_then(|d| d.page(page).map(|p| p.page.label().map(str::to_owned))),
+                    self.doc(doc).and_then(|d| d.page(page).map(|_| ()).map(|()| d.document.page_label(page))),
                 );
             }
         }
     }
 
-    fn open(&mut self, path: &Path, password: Option<&str>) -> Result<DocInfo> {
+    /// Reads a file into a document that is ready to use under the given id.
+    fn load(&self, id: DocId, path: &Path, password: Option<&str>) -> Result<(OpenDoc<'a>, DocInfo)> {
         if !path.is_file() {
             return Err(Error::Io(path.display().to_string()));
         }
-        let document = self.pdfium.load_pdf_from_file(path, password).map_err(|e| match e {
-            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => Error::PasswordRequired,
-            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::FormatError) => Error::InvalidPdf,
-            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::SecurityError) => Error::UnsupportedSecurity,
-            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::FileError) | PdfiumError::IoError(_) => {
-                Error::Io(path.display().to_string())
-            }
-            other => engine_err(other),
+        let document = Document::open(self.lib, path, password).map_err(|e| match e {
+            OpenError::Password => Error::PasswordRequired,
+            OpenError::Format => Error::InvalidPdf,
+            OpenError::Security => Error::UnsupportedSecurity,
+            OpenError::File => Error::Io(path.display().to_string()),
+            OpenError::Other => Error::Engine("the document could not be opened".into()),
         })?;
 
-        let pages: Vec<PageSize> = document
-            .pages()
-            .page_sizes()
-            .map_err(engine_err)?
-            .iter()
-            .map(|r| PageSize { w: r.width().value, h: r.height().value })
-            .collect();
+        let page_count = document.page_count();
+        let pages: Vec<PageSize> = (0..page_count)
+            .map(|i| document.page_size(i).map(|(w, h)| PageSize { w, h }))
+            .collect::<Option<_>>()
+            .ok_or(Error::InvalidPdf)?;
         if pages.is_empty() {
             return Err(Error::InvalidPdf);
         }
 
-        let meta = |tag| {
-            document
-                .metadata()
-                .get(tag)
-                .map(|t| t.value().trim().to_owned())
-                .filter(|v| !v.is_empty())
-        };
+        let meta = |tag: &str| document.meta(tag);
         let permissions = document.permissions();
-        let id = self.next_id;
-        self.next_id += 1;
 
         let info = DocInfo {
             id,
             path: path.display().to_string(),
             page_count: pages.len() as u32,
-            title: meta(PdfDocumentMetadataTagType::Title),
-            author: meta(PdfDocumentMetadataTagType::Author),
-            subject: meta(PdfDocumentMetadataTagType::Subject),
-            creator: meta(PdfDocumentMetadataTagType::Creator),
-            producer: meta(PdfDocumentMetadataTagType::Producer),
-            can_copy: permissions.can_extract_text_and_graphics().unwrap_or(true),
-            can_print: permissions.can_print_high_quality().unwrap_or(true)
-                || permissions.can_print_only_low_quality().unwrap_or(true),
-            has_outline: document.bookmarks().root().is_some(),
+            title: meta("Title"),
+            author: meta("Author"),
+            subject: meta("Subject"),
+            creator: meta("Creator"),
+            producer: meta("Producer"),
+            can_copy: permissions & PERMISSION_COPY != 0,
+            can_print: permissions & (PERMISSION_PRINT | PERMISSION_PRINT_HIGH_QUALITY) != 0,
+            has_outline: document.first_bookmark().is_some(),
             pages,
         };
 
-        self.docs.insert(
-            id,
-            OpenDoc {
-                pages: VecDeque::new(),
-                text: VecDeque::new(),
-                search_text: HashMap::new(),
-                page_count: info.page_count,
-                document,
-            },
-        );
+        let doc = OpenDoc {
+            pages: VecDeque::new(),
+            text: VecDeque::new(),
+            search_text: HashMap::new(),
+            page_count: info.page_count,
+            path: path.to_owned(),
+            password: password.map(str::to_owned),
+            document,
+        };
+        Ok((doc, info))
+    }
+
+    fn open(&mut self, path: &Path, password: Option<&str>) -> Result<DocInfo> {
+        let id = self.next_id;
+        let (doc, info) = self.load(id, path, password)?;
+        self.next_id += 1;
+        self.docs.insert(id, doc);
+        Ok(info)
+    }
+
+    fn save(&mut self, id: DocId, target: Option<PathBuf>) -> Result<DocInfo> {
+        let doc = self.docs.get(&id).ok_or(Error::UnknownDocument)?;
+        let target = target.unwrap_or_else(|| doc.path.clone());
+        let password = doc.password.clone();
+        let name = target.file_name().ok_or_else(|| Error::BadRequest("the save location is not a file".into()))?;
+        let io = |e: std::io::Error| Error::Io(format!("{}: {e}", target.display()));
+
+        // Write a complete new file beside the destination first, so a failure part-way
+        // (disk full, power cut) never damages the existing file.
+        let temp = target.with_file_name(format!(".{}.{}.saving", name.to_string_lossy(), std::process::id()));
+        let written = std::fs::File::create(&temp).map_err(io).and_then(|file| {
+            let file = doc.document.save(file).map_err(|()| Error::Io(format!("{}: could not write the file", target.display())))?;
+            file.sync_all().map_err(io)
+        });
+        if let Err(e) = written.and_then(|()| std::fs::rename(&temp, &target).map_err(io)) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e);
+        }
+
+        // Carry on from the file just written, so memory and disk agree and the old
+        // file is let go of. The document in memory is only replaced once that worked.
+        let (fresh, info) = self.load(id, &target, password.as_deref())?;
+        self.docs.insert(id, fresh);
         Ok(info)
     }
 
@@ -364,60 +447,33 @@ impl<'a> Worker<'a> {
         let pad = ((LEFT_PAD_POINTS * req.scale).ceil() as i32).clamp(8, 384).min(req.x.max(0));
         // Two spare columns on the right keep anti-aliasing at that edge exact as well.
         let (bw, bh) = (req.w as i32 + pad + 2, req.h as i32);
-        let mut bitmap = PdfBitmap::empty(bw, bh, PdfBitmapFormat::BGRA).map_err(engine_err)?;
-        let config = PdfRenderConfig::new()
-            // Form field contents are drawn from their saved appearance; the matrix
-            // renderer is used because it positions tiles exactly. The offsets are whole
-            // pixels, so every tile samples the page on the same pixel grid.
-            .render_form_data(false)
-            // A fixed size makes the white fill and the clip cover the whole bitmap.
-            .set_fixed_size(bw, bh)
-            .apply_matrix(PdfMatrix::new(req.scale, 0.0, 0.0, req.scale, (pad - req.x) as f32, -req.y as f32))
-            .map_err(engine_err)?
-            .set_clear_color(PdfColor::WHITE)
-            .render_annotations(true)
-            // Ask PDFium for RGBA byte order so no per-pixel conversion is needed.
-            .set_reverse_byte_order(true);
-        loaded.page.render_into_bitmap_with_config(&mut bitmap, &config).map_err(engine_err)?;
-
-        let raw = bitmap.as_raw_bytes();
-        let stride = raw.len() / bh as usize;
-        if stride < bw as usize * 4 {
-            return Err(Error::Engine(format!("unexpected bitmap stride {stride}")));
-        }
+        // The offsets are whole pixels, so every tile samples the page on the same pixel grid.
+        let raw = loaded
+            .page
+            .render(bw, bh, req.scale, (pad - req.x) as f32, -req.y as f32)
+            .ok_or_else(|| Error::Engine("could not allocate the tile".into()))?;
+        let stride = bw as usize * 4;
         let row_len = req.w as usize * 4;
         let mut rgba = Vec::with_capacity(row_len * req.h as usize);
         for row in 0..req.h as usize {
             let start = row * stride + pad as usize * 4;
             rgba.extend_from_slice(&raw[start..start + row_len]);
         }
-        // Anything outside the page (tiles that overhang its edge) stays transparent black
-        // in PDFium's buffer; make the whole tile opaque so it composites predictably.
-        for px in rgba.chunks_exact_mut(4) {
-            if px[3] == 0 {
-                px.copy_from_slice(&[255, 255, 255, 255]);
-            }
-        }
         Ok(Tile { w: req.w, h: req.h, rgba })
     }
 }
 
-fn engine_err(e: PdfiumError) -> Error {
-    Error::Engine(format!("{e:?}"))
-}
-
-fn extract_text(page: &PdfPage, geometry: &PageGeometry) -> Result<PageText> {
-    let text_page = page.text().map_err(engine_err)?;
-    let chars = text_page.chars();
+fn extract_text(page: &Page, geometry: &PageGeometry) -> Result<PageText> {
+    let chars = page.chars().ok_or_else(|| Error::Engine("the page text could not be read".into()))?;
     let mut text = String::with_capacity(chars.len());
     let mut boxes = Vec::with_capacity(chars.len() * 4);
-    for ch in chars.iter() {
-        let c = ch.unicode_char().filter(|c| *c != '\0').unwrap_or('\u{FFFD}');
+    for (c, rect) in chars {
         text.push(c);
         // Generated characters (line breaks, inferred spaces) have no box of their own.
-        let rect = match ch.loose_bounds() {
-            Ok(r) if r.width().value > 0.0 || r.height().value > 0.0 => geometry.rect_to_view(&r),
-            _ => Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+        let rect = if rect.right > rect.left || rect.top > rect.bottom {
+            geometry.rect_to_view(&rect)
+        } else {
+            Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
         };
         boxes.extend_from_slice(&[rect.x, rect.y, rect.w, rect.h]);
     }
@@ -446,45 +502,12 @@ fn search_page(doc: &mut OpenDoc, page: u32, query: &str, options: SearchOptions
     Ok(search::build_hits(page, &text, &ranges))
 }
 
-fn dest_target(dest: &PdfDestination) -> (Option<u32>, Option<f32>) {
-    let page = dest.page_index().ok().map(|p| p as u32);
-    let y = match dest.view_settings() {
-        Ok(PdfDestinationViewSettings::SpecificCoordinatesAndZoom(_, y, _)) => y.map(|v| v.value),
-        Ok(PdfDestinationViewSettings::FitPageHorizontallyToWindow(y)) => y.map(|v| v.value),
-        Ok(PdfDestinationViewSettings::FitPageToRectangle(r)) => Some(r.top().value),
-        _ => None,
-    };
-    (page, y)
-}
-
-/// Resolves an action or destination to (page, raw user-space y, uri).
-fn resolve(action: Option<PdfAction>, dest: Option<PdfDestination>) -> (Option<u32>, Option<f32>, Option<String>) {
-    if let Some(dest) = dest {
-        let (page, y) = dest_target(&dest);
-        if page.is_some() {
-            return (page, y, None);
-        }
-    }
-    if let Some(action) = action {
-        if let Some(local) = action.as_local_destination_action() {
-            if let Ok(dest) = local.destination() {
-                let (page, y) = dest_target(&dest);
-                return (page, y, None);
-            }
-        }
-        if let Some(uri) = action.as_uri_action() {
-            return (None, None, uri.uri().ok().filter(|u| !u.is_empty()));
-        }
-    }
-    (None, None, None)
-}
-
-fn outline(document: &PdfDocument) -> Vec<OutlineItem> {
+fn outline(document: &Document) -> Vec<OutlineItem> {
     // Damaged files can contain cyclic outlines, so bound both depth and total size.
     const MAX_DEPTH: usize = 24;
     const MAX_ITEMS: usize = 20_000;
 
-    fn walk(first: Option<PdfBookmark>, depth: usize, budget: &mut usize) -> Vec<OutlineItem> {
+    fn walk(document: &Document, first: Option<crate::pdfium::Bookmark>, depth: usize, budget: &mut usize) -> Vec<OutlineItem> {
         let mut items = Vec::new();
         let mut node = first;
         while let Some(bookmark) = node {
@@ -492,34 +515,28 @@ fn outline(document: &PdfDocument) -> Vec<OutlineItem> {
                 break;
             }
             *budget -= 1;
-            let (page, y, uri) = resolve(bookmark.action(), bookmark.destination());
-            let children = if depth < MAX_DEPTH { walk(bookmark.first_child(), depth + 1, budget) } else { Vec::new() };
-            items.push(OutlineItem {
-                title: bookmark.title().unwrap_or_default().trim().to_owned(),
-                page,
-                y,
-                uri,
-                children,
-            });
-            node = bookmark.next_sibling();
+            let Target { page, y, uri } = document.bookmark_target(bookmark);
+            let children =
+                if depth < MAX_DEPTH { walk(document, document.first_child(bookmark), depth + 1, budget) } else { Vec::new() };
+            items.push(OutlineItem { title: document.bookmark_title(bookmark).trim().to_owned(), page, y, uri, children });
+            node = document.next_sibling(bookmark);
         }
         items
     }
 
     let mut budget = MAX_ITEMS;
-    walk(document.bookmarks().root(), 0, &mut budget)
+    walk(document, document.first_bookmark(), 0, &mut budget)
 }
 
 fn links(doc: &mut OpenDoc, page: u32) -> Result<Vec<LinkInfo>> {
-    let loaded = doc.page(page)?;
+    doc.page(page)?;
+    let loaded = doc.pages.front().unwrap();
     let mut out = Vec::new();
-    for link in loaded.page.links().iter() {
-        let Ok(rect) = link.rect() else { continue };
-        let (target, y, uri) = resolve(link.action(), link.destination());
-        if target.is_none() && uri.is_none() {
+    for (rect, target) in loaded.page.links(&doc.document) {
+        if target.page.is_none() && target.uri.is_none() {
             continue;
         }
-        out.push(LinkInfo { rect: loaded.geometry.rect_to_view(&rect), page: target, y, uri });
+        out.push(LinkInfo { rect: loaded.geometry.rect_to_view(&rect), page: target.page, y: target.y, uri: target.uri });
     }
     Ok(out)
 }

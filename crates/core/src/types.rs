@@ -114,3 +114,71 @@ pub struct Tile {
     pub h: u32,
     pub rgba: Vec<u8>,
 }
+
+/// The kinds of annotation the app understands. Anything else in a file is still drawn
+/// on the page but is not listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AnnotationKind {
+    Highlight,
+    Underline,
+    Strikeout,
+    Squiggly,
+    /// A sticky note: an icon on the page with a comment behind it.
+    Note,
+    /// Freehand drawing; also used for straight lines and arrows.
+    Ink,
+    Rectangle,
+    Ellipse,
+}
+
+/// What is needed to create an annotation. All geometry is in view space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationDraft {
+    pub kind: AnnotationKind,
+    /// Text markup: one rectangle per line of text covered.
+    #[serde(default)]
+    pub quads: Vec<Rect>,
+    /// Ink: each stroke as a flat list of x, y pairs.
+    #[serde(default)]
+    pub strokes: Vec<Vec<f32>>,
+    /// Notes and shapes: the box the annotation occupies. For a note only the top-left
+    /// corner matters. Ignored for markup and ink, whose box follows their geometry.
+    #[serde(default)]
+    pub rect: Option<Rect>,
+    /// Main colour as "#rrggbb".
+    pub color: String,
+    /// Fill colour for shapes, if any.
+    #[serde(default)]
+    pub fill: Option<String>,
+    /// 0 (invisible) to 1 (solid).
+    #[serde(default = "one")]
+    pub opacity: f32,
+    /// Line width in points for ink and shapes.
+    #[serde(default = "one")]
+    pub width: f32,
+    /// The comment attached to the annotation.
+    #[serde(default)]
+    pub contents: String,
+    #[serde(default)]
+    pub author: String,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+/// An annotation as it exists in the document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Annotation {
+    /// Stable for as long as the annotation exists, including across saves.
+    pub id: String,
+    /// Bounding box in view space.
+    pub rect: Rect,
+    /// When it was last changed, as written in the file (for example "D:20260131120000Z").
+    pub modified: String,
+    #[serde(flatten)]
+    pub draft: AnnotationDraft,
+}

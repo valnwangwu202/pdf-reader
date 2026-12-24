@@ -1,7 +1,6 @@
 //! Conversion from raw PDF user space to view space.
 
-use pdfium_render::prelude::*;
-
+use crate::pdfium::{Page, UserRect};
 use crate::types::Rect;
 
 /// Everything needed to map a page's raw coordinates onto the page as displayed.
@@ -30,21 +29,14 @@ impl PageGeometry {
         PageGeometry { left, bottom, box_w, box_h, turns, view_w, view_h }
     }
 
-    pub fn of(page: &PdfPage) -> Self {
-        let turns = match page.rotation() {
-            Ok(PdfPageRenderRotation::Degrees90) => 1,
-            Ok(PdfPageRenderRotation::Degrees180) => 2,
-            Ok(PdfPageRenderRotation::Degrees270) => 3,
-            _ => 0,
-        };
-        let (view_w, view_h) = (page.width().value, page.height().value);
+    pub fn of(page: &Page) -> Self {
+        let turns = page.turns();
+        let (view_w, view_h) = page.size();
         let (box_w, box_h) = if turns % 2 == 0 { (view_w, view_h) } else { (view_h, view_w) };
         // The visible box is the crop box clipped to the media box. If the file does not
         // give one that matches the page size, fall back to an origin at zero.
-        let (left, bottom) = match page.boundaries().bounding() {
-            Ok(b) if (b.bounds.width().value - box_w).abs() < 0.5 && (b.bounds.height().value - box_h).abs() < 0.5 => {
-                (b.bounds.left().value, b.bounds.bottom().value)
-            }
+        let (left, bottom) = match page.bounding_box() {
+            Some(b) if (b.right - b.left - box_w).abs() < 0.5 && (b.top - b.bottom - box_h).abs() < 0.5 => (b.left, b.bottom),
             _ => (0.0, 0.0),
         };
         PageGeometry { left, bottom, box_w, box_h, turns, view_w, view_h }
@@ -61,9 +53,7 @@ impl PageGeometry {
         }
     }
 
-    /// Maps a point in view space back to user space. Needed once the app writes
-    /// annotations; kept here so both directions are tested together.
-    #[allow(dead_code)]
+    /// Maps a point in view space back to user space.
     pub fn to_user(&self, vx: f32, vy: f32) -> (f32, f32) {
         let (x, y) = match self.turns {
             0 => (vx, self.box_h - vy),
@@ -74,10 +64,16 @@ impl PageGeometry {
         (x + self.left, y + self.bottom)
     }
 
-    pub fn rect_to_view(&self, r: &PdfRect) -> Rect {
-        let (x1, y1) = self.to_view(r.left().value, r.bottom().value);
-        let (x2, y2) = self.to_view(r.right().value, r.top().value);
+    pub fn rect_to_view(&self, r: &UserRect) -> Rect {
+        let (x1, y1) = self.to_view(r.left, r.bottom);
+        let (x2, y2) = self.to_view(r.right, r.top);
         Rect { x: x1.min(x2), y: y1.min(y2), w: (x1 - x2).abs(), h: (y1 - y2).abs() }
+    }
+
+    pub fn rect_to_user(&self, r: &Rect) -> UserRect {
+        let (x1, y1) = self.to_user(r.x, r.y);
+        let (x2, y2) = self.to_user(r.x + r.w, r.y + r.h);
+        UserRect { left: x1.min(x2), right: x1.max(x2), bottom: y1.min(y2), top: y1.max(y2) }
     }
 }
 
