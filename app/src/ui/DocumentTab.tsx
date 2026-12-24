@@ -72,6 +72,8 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
     if (active) {
       instance.resume();
       instance.focus();
+      // A handle for automated tests and for poking at the viewer from the dev tools.
+      (window as unknown as { __viewer?: Viewer }).__viewer = instance;
     } else {
       instance.suspend();
     }

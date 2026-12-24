@@ -6,3 +6,4 @@ vendor/pdfium/
 .DS_Store
 Thumbs.db
 app/src-tauri/gen/
+e2e/screenshots/

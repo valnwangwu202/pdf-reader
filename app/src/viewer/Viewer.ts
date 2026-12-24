@@ -572,7 +572,14 @@ export class Viewer {
       const pageW = Math.max(1, Math.round(size.w * scale));
       const pageH = Math.max(1, Math.round(size.h * scale));
       const specs = tilesFor(pageW, pageH, visible);
-      if (specs.length === 0) continue;
+      if (specs.length === 0) {
+        // Out of sight: the stretched old tiles are not worth keeping; the preview shows instead.
+        if (view.stale) {
+          this.dropLayer(view.stale);
+          view.stale = null;
+        }
+        continue;
+      }
 
       const layer = this.ensureLayer(view);
       const keep = new Set(specs.map(tileKey));

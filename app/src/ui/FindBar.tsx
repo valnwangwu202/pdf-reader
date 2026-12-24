@@ -36,7 +36,17 @@ export function FindBar({ state, focusSignal, onQuery, onOptions, onStep, onClos
   }
 
   return (
-    <div className="findbar" role="search">
+    <div
+      className="findbar"
+      role="search"
+      onKeyDown={(e) => {
+        // Escape closes the bar wherever the focus is inside it (a tick box, a button).
+        if (e.key === "Escape") {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+    >
       <input
         ref={input}
         type="text"
@@ -48,9 +58,6 @@ export function FindBar({ state, focusSignal, onQuery, onOptions, onStep, onClos
           if (e.key === "Enter") {
             e.preventDefault();
             onStep(e.shiftKey ? -1 : 1);
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            onClose();
           }
         }}
       />
