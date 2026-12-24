@@ -279,3 +279,67 @@ pub enum FieldChange {
     /// The choices to pick, by position in the field's options.
     Select(Vec<u32>),
 }
+
+/// One line of the page's own text, as offered for editing. Positions are in view space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextLine {
+    pub rect: Rect,
+    /// Height of the line the letters stand on.
+    pub baseline: f32,
+    pub text: String,
+    /// Everyday name of the font family, such as "Times New Roman".
+    pub font: String,
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    /// Colour as "#rrggbb".
+    pub color: String,
+    /// False for text that cannot be changed here (set at an angle, hidden, or nested).
+    pub editable: bool,
+}
+
+/// A change to one line of text. The line is named by the box it had when listed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextEdit {
+    pub rect: Rect,
+    /// The new words; empty deletes the line.
+    pub text: String,
+    /// A font family chosen by the user; None keeps the line's own font.
+    #[serde(default)]
+    pub font: Option<String>,
+    #[serde(default)]
+    pub size: Option<f32>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub bold: Option<bool>,
+    #[serde(default)]
+    pub italic: Option<bool>,
+}
+
+/// New text to set on the page, starting at a point on its baseline (view space).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewText {
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    pub font: String,
+    pub size: f32,
+    pub color: String,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+}
+
+/// What an edit did, besides changing the words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextEditResult {
+    pub lines: Vec<TextLine>,
+    /// The font the text was set in, when the line's own font could not be used.
+    pub substituted: Option<String>,
+}

@@ -5,9 +5,11 @@ mod annotations;
 pub mod convert;
 mod engine;
 mod error;
+mod fonts;
 mod geometry;
 mod pdfium;
 mod search;
+mod textedit;
 mod types;
 
 pub use engine::{CancelToken, Engine, Priority, MAX_TILE_EDGE};

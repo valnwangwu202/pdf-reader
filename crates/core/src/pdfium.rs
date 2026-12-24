@@ -482,6 +482,18 @@ impl<'a> Document<'a> {
         })
     }
 
+    /// Puts a font file (TrueType) into the document so text can be set in it.
+    /// The returned handle stays valid until `close_font`.
+    pub fn load_font(&self, data: &[u8]) -> Option<usize> {
+        const FPDF_FONT_TRUETYPE: c_int = 2;
+        let font = unsafe { self.lib.FPDFText_LoadFont(self.handle, data.as_ptr(), data.len() as c_uint, FPDF_FONT_TRUETYPE, 1) };
+        (!font.is_null()).then_some(font as usize)
+    }
+
+    pub fn close_font(&self, font: usize) {
+        unsafe { self.lib.FPDFFont_Close(font as FPDF_FONT) };
+    }
+
     /// A new piece of text in the standard Helvetica font, not yet placed anywhere.
     pub fn new_text(&self, size: f32, text: &str) -> Option<TextObject<'a>> {
         let handle = unsafe {
@@ -626,6 +638,44 @@ pub struct StyledChar {
     pub color: [u8; 3],
     /// Rotation of the character in radians; 0 for ordinary upright text.
     pub angle: f32,
+}
+
+/// The text drawn by one text object of the page: usually a line, a word or a fragment.
+pub struct TextPiece {
+    /// PDFium's handle for the object, valid while the page stays loaded and unedited.
+    pub object: usize,
+    /// False for text inside a nested group, which cannot be taken out of the page here.
+    pub top_level: bool,
+    /// The text as read, with the spaces PDFium infers between words set apart.
+    pub text: String,
+    /// Only the characters the object really draws.
+    pub drawn: String,
+    /// Box around the characters, in user space.
+    pub rect: UserRect,
+    /// Start of the baseline.
+    pub origin: (f32, f32),
+    /// Size as seen on the page.
+    pub size: f32,
+    /// Size as stored, before the object's matrix scales it.
+    pub nominal: f32,
+    pub matrix: [f32; 6],
+    pub font: String,
+    /// Bytes of font program stored in the file; with the name, this tells fonts apart.
+    pub font_bytes: usize,
+    pub embedded: bool,
+    pub flags: c_int,
+    pub weight: c_int,
+    pub color: [u8; 3],
+    /// Drawn with no ink: the hidden text layer of a scanned page.
+    pub invisible: bool,
+}
+
+/// Which font new text is set in.
+pub enum FontSource {
+    /// The font of an existing text object on the page.
+    SameAs(usize),
+    /// A font put into the document with `Document::load_font`.
+    Loaded(usize),
 }
 
 /// One control of a fillable form, as PDFium describes it.
@@ -851,6 +901,150 @@ impl<'a> Page<'a> {
         }
         unsafe { lib.FPDFText_ClosePage(text) };
         Some(out)
+    }
+
+    /// The page's text, object by object, in reading order.
+    pub fn text_pieces(&self) -> Vec<TextPiece> {
+        let lib = self.lib;
+        let text = unsafe { lib.FPDFText_LoadPage(self.handle) };
+        if text.is_null() {
+            return Vec::new();
+        }
+        let top: std::collections::HashSet<usize> = (0..unsafe { lib.FPDFPage_CountObjects(self.handle) }.max(0))
+            .map(|i| unsafe { lib.FPDFPage_GetObject(self.handle, i) } as usize)
+            .collect();
+        let mut pieces: Vec<TextPiece> = Vec::new();
+        // A space PDFium inferred counts only if more of the same object follows it.
+        let mut pending_space = false;
+        let count = unsafe { lib.FPDFText_CountChars(text) }.max(0);
+        for i in 0..count {
+            let object = unsafe { lib.FPDFText_GetTextObject(text, i) };
+            let code = unsafe { lib.FPDFText_GetUnicode(text, i) };
+            let ch = char::from_u32(code as u32).filter(|c| *c != '\0').unwrap_or('\u{FFFD}');
+            if object.is_null() {
+                // A space PDFium inferred between words belongs to the piece before it.
+                pending_space |= ch == ' ';
+                continue;
+            }
+            let mut raw = zero_rect();
+            let boxed = unsafe { lib.FPDFText_GetLooseCharBox(text, i, &mut raw) } != 0;
+            let rect = UserRect::from_raw(&raw);
+            if let Some(last) = pieces.last_mut().filter(|p| p.object == object as usize) {
+                if std::mem::take(&mut pending_space) {
+                    last.text.push(' ');
+                }
+                last.text.push(ch);
+                last.drawn.push(ch);
+                if boxed && (rect.right > rect.left || rect.top > rect.bottom) {
+                    last.rect = UserRect {
+                        left: last.rect.left.min(rect.left),
+                        bottom: last.rect.bottom.min(rect.bottom),
+                        right: last.rect.right.max(rect.right),
+                        top: last.rect.top.max(rect.top),
+                    };
+                }
+                continue;
+            }
+            pending_space = false;
+            let (mut ox, mut oy) = (0.0f64, 0.0f64);
+            unsafe { lib.FPDFText_GetCharOrigin(text, i, &mut ox, &mut oy) };
+            let mut nominal: f32 = 0.0;
+            unsafe { lib.FPDFTextObj_GetFontSize(object, &mut nominal) };
+            let mut m = FS_MATRIX { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+            unsafe { lib.FPDFPageObj_GetMatrix(object, &mut m) };
+            let stretch = (m.c * m.c + m.d * m.d).sqrt();
+            let font = unsafe { lib.FPDFTextObj_GetFont(object) };
+            let mut name = vec![0u8; 256];
+            let len = unsafe { lib.FPDFFont_GetBaseFontName(font, name.as_mut_ptr().cast(), name.len()) };
+            name.truncate(len.min(256));
+            let mut font_bytes: usize = 0;
+            unsafe { lib.FPDFFont_GetFontData(font, std::ptr::null_mut(), 0, &mut font_bytes) };
+            let (mut r, mut g, mut b, mut a): (c_uint, c_uint, c_uint, c_uint) = (0, 0, 0, 255);
+            unsafe { lib.FPDFPageObj_GetFillColor(object, &mut r, &mut g, &mut b, &mut a) };
+            const RENDER_INVISIBLE: i32 = 3;
+            let mode = unsafe { lib.FPDFTextObj_GetTextRenderMode(object) } as i32;
+            pieces.push(TextPiece {
+                object: object as usize,
+                top_level: top.contains(&(object as usize)),
+                text: ch.to_string(),
+                drawn: ch.to_string(),
+                rect,
+                origin: (ox as f32, oy as f32),
+                size: if stretch > 0.0 { nominal * stretch } else { nominal },
+                nominal,
+                matrix: [m.a, m.b, m.c, m.d, m.e, m.f],
+                font: String::from_utf8_lossy(&name).trim_end_matches('\0').to_owned(),
+                font_bytes,
+                embedded: unsafe { lib.FPDFFont_GetIsEmbedded(font) } == 1,
+                flags: unsafe { lib.FPDFFont_GetFlags(font) },
+                weight: unsafe { lib.FPDFFont_GetWeight(font) },
+                color: [r as u8, g as u8, b as u8],
+                invisible: mode == RENDER_INVISIBLE,
+            });
+        }
+        unsafe { lib.FPDFText_ClosePage(text) };
+        pieces
+    }
+
+    /// Sets new text on the page. `matrix` places it; `nominal` is its size before the
+    /// matrix. It takes the place of `before` in the page's drawing order (so it stays in
+    /// front of or behind the same things and reads in the same order), or goes on top.
+    /// Returns the new object, or None if it could not be made.
+    pub fn make_text(&self, doc: &Document<'a>, font: &FontSource, nominal: f32, matrix: [f32; 6], color: [u8; 3], text: &str, before: Option<usize>) -> Option<usize> {
+        let lib = self.lib;
+        let font = match font {
+            FontSource::SameAs(object) => unsafe { lib.FPDFTextObj_GetFont(*object as FPDF_PAGEOBJECT) },
+            FontSource::Loaded(font) => *font as FPDF_FONT,
+        };
+        if font.is_null() {
+            return None;
+        }
+        let made = unsafe { lib.FPDFPageObj_CreateTextObj(doc.handle, font, nominal) };
+        if made.is_null() {
+            return None;
+        }
+        let wide_text = wide(text);
+        let m = FS_MATRIX { a: matrix[0], b: matrix[1], c: matrix[2], d: matrix[3], e: matrix[4], f: matrix[5] };
+        let ok = unsafe {
+            lib.FPDFText_SetText(made, wide_text.as_ptr()) != 0
+                && lib.FPDFPageObj_SetMatrix(made, &m) != 0
+                && lib.FPDFPageObj_SetFillColor(made, c_uint::from(color[0]), c_uint::from(color[1]), c_uint::from(color[2]), 255) != 0
+        };
+        if !ok {
+            unsafe { lib.FPDFPageObj_Destroy(made) };
+            return None;
+        }
+        let count = unsafe { lib.FPDFPage_CountObjects(self.handle) }.max(0);
+        let place = before.and_then(|first| (0..count).find(|i| unsafe { lib.FPDFPage_GetObject(self.handle, *i) } as usize == first));
+        let placed = place.is_some_and(|index| unsafe { lib.FPDFPage_InsertObjectAtIndex(self.handle, made, index as usize) } != 0);
+        if !placed {
+            unsafe { lib.FPDFPage_InsertObject(self.handle, made) };
+        }
+        Some(made as usize)
+    }
+
+    /// Takes objects off the page for good.
+    pub fn remove_objects(&self, objects: &[usize]) {
+        for object in objects {
+            let object = *object as FPDF_PAGEOBJECT;
+            unsafe {
+                if self.lib.FPDFPage_RemoveObject(self.handle, object) != 0 {
+                    self.lib.FPDFPageObj_Destroy(object);
+                }
+            }
+        }
+    }
+
+    /// Slides objects across the page.
+    pub fn shift_objects(&self, objects: &[usize], dx: f32, dy: f32) {
+        for object in objects {
+            unsafe { self.lib.FPDFPageObj_Transform(*object as FPDF_PAGEOBJECT, 1.0, 0.0, 0.0, 1.0, f64::from(dx), f64::from(dy)) };
+        }
+    }
+
+    /// Writes the page's objects back into the page, so a save carries the changes.
+    pub fn generate_content(&self) -> bool {
+        unsafe { self.lib.FPDFPage_GenerateContent(self.handle) != 0 }
     }
 
     /// The pictures placed on the page: where each sits (user space) and its pixels as

@@ -1,0 +1,229 @@
+//! Changing, deleting and adding the page's own words against real PDFium.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use pdf_core::*;
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn copy_of(name: &str, tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("pdf-reader-textedit-tests-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let to = dir.join(format!("{tag}-{name}"));
+    std::fs::copy(root().join("tests/fixtures").join(name), &to).unwrap();
+    to
+}
+
+fn engine() -> &'static Engine {
+    static ENGINE: OnceLock<Engine> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        let dir = std::env::var_os("PDFIUM_DIR").map(PathBuf::from).unwrap_or_else(|| {
+            let (platform, sub) = if cfg!(windows) {
+                ("win-x64", "bin")
+            } else if cfg!(target_os = "macos") {
+                ("mac-arm64", "lib")
+            } else {
+                ("linux-x64", "lib")
+            };
+            root().join("vendor/pdfium").join(platform).join(sub)
+        });
+        Engine::start(&dir).expect("PDFium should load; run scripts/fetch-pdfium first")
+    })
+}
+
+fn edit(rect: Rect, text: &str) -> TextEdit {
+    TextEdit { rect, text: text.to_owned(), font: None, size: None, color: None, bold: None, italic: None }
+}
+
+fn page_words(doc: DocId) -> String {
+    engine().page_text(doc, 0).unwrap().text.clone()
+}
+
+#[test]
+fn lines_are_listed_with_their_font_and_size() {
+    let e = engine();
+    let info = e.open(&copy_of("embedded-fonts.pdf", "list"), None).unwrap();
+    let lines = e.text_lines(info.id, 0).unwrap();
+    assert!(lines.len() > 10, "{} lines", lines.len());
+    let words = page_words(info.id);
+    for line in &lines {
+        // Bullet marks come from a symbol font and are not offered for typing over.
+        assert_eq!(line.editable, line.font != "OpenSymbol", "{:?}", line.text);
+        assert!(line.size > 5.0 && line.size < 40.0, "{:?} at size {}", line.text, line.size);
+        assert!(!line.font.is_empty() && !line.font.contains('+'), "font name {:?}", line.font);
+        assert!(line.rect.w > 0.0 && line.rect.h > 0.0);
+        assert!(line.baseline > line.rect.y && line.baseline <= line.rect.y + line.rect.h + 0.5, "baseline of {:?}", line.text);
+        let first_word = line.text.split_whitespace().next().unwrap();
+        assert!(!line.editable || words.contains(first_word), "{first_word:?} is on the page");
+    }
+    assert!(lines.iter().any(|l| l.bold), "the headings are bold");
+    assert!(lines.iter().any(|l| !l.bold));
+    e.close(info.id).unwrap();
+}
+
+#[test]
+fn changing_words_keeps_the_place_and_the_documents_own_font() {
+    let e = engine();
+    let path = copy_of("embedded-fonts.pdf", "change");
+    let info = e.open(&path, None).unwrap();
+    let lines = e.text_lines(info.id, 0).unwrap();
+    // A body line: plain weight, a good length.
+    let line = lines.iter().find(|l| !l.bold && !l.italic && l.text.split_whitespace().count() >= 6).unwrap().clone();
+    // Rearranging the line's own words uses only letters its font is known to have.
+    let mut words: Vec<&str> = line.text.split_whitespace().collect();
+    words.reverse();
+    let new_text = words[..words.len() - 2].join(" ");
+
+    let result = e.edit_text(info.id, 0, edit(line.rect, &new_text)).unwrap();
+    assert_eq!(result.substituted, None, "the document's own font has these letters");
+    assert_eq!(result.lines.len(), lines.len());
+    let changed = result.lines.iter().find(|l| l.text == new_text).expect("the new words are on the page");
+    assert!((changed.rect.x - line.rect.x).abs() < 0.6 && (changed.baseline - line.baseline).abs() < 0.3, "it starts where the old line did");
+    assert_eq!((changed.size, &changed.font, changed.bold), (line.size, &line.font, line.bold));
+    assert!(!page_words(info.id).contains(&line.text));
+    assert!(page_words(info.id).contains(&new_text));
+
+    // The old box no longer names a line.
+    assert!(e.edit_text(info.id, 0, edit(line.rect, "again")).is_err());
+
+    e.save(info.id, None).unwrap();
+    e.close(info.id).unwrap();
+    let again = e.open(&path, None).unwrap();
+    assert!(page_words(again.id).contains(&new_text), "the change is in the saved file");
+    assert!(!page_words(again.id).contains(&line.text));
+    assert_eq!(e.text_lines(again.id, 0).unwrap().len(), lines.len());
+    e.close(again.id).unwrap();
+}
+
+#[test]
+fn letters_the_documents_font_lacks_bring_in_a_matching_font() {
+    let e = engine();
+    let path = copy_of("embedded-fonts.pdf", "newletters");
+    let info = e.open(&path, None).unwrap();
+    let lines = e.text_lines(info.id, 0).unwrap();
+    let line = lines.iter().find(|l| !l.bold && l.text.split_whitespace().count() >= 6).unwrap().clone();
+    // No document uses all of these.
+    let new_text = "Quiz: ¿Jäger & Zoë? {x} ~ 100% [OK]";
+
+    let result = e.edit_text(info.id, 0, edit(line.rect, new_text)).unwrap();
+    let family = result.substituted.expect("another font had to be used");
+    assert!(Engine::font_families().contains(&family), "{family} is installed");
+    let changed = result.lines.iter().find(|l| l.text == new_text).expect("every character reads back as typed");
+    assert!((changed.size - line.size).abs() < 0.11, "{} vs {}", changed.size, line.size);
+    assert!((changed.baseline - line.baseline).abs() < 0.3);
+    // Editing it again works, now with the new font in the file.
+    let second = e.edit_text(info.id, 0, edit(changed.rect, "Second thoughts (really)")).unwrap();
+    assert!(second.lines.iter().any(|l| l.text == "Second thoughts (really)"));
+
+    e.save(info.id, None).unwrap();
+    e.close(info.id).unwrap();
+    let again = e.open(&path, None).unwrap();
+    assert!(page_words(again.id).contains("Second thoughts (really)"));
+    e.close(again.id).unwrap();
+}
+
+#[test]
+fn an_empty_edit_deletes_the_line() {
+    let e = engine();
+    let info = e.open(&copy_of("embedded-fonts.pdf", "delete"), None).unwrap();
+    let lines = e.text_lines(info.id, 0).unwrap();
+    let line = lines[3].clone();
+    assert!(line.editable);
+    let result = e.edit_text(info.id, 0, edit(line.rect, "  ")).unwrap();
+    assert_eq!(result.lines.len(), lines.len() - 1);
+    assert!(!result.lines.iter().any(|l| l.rect == line.rect));
+    assert_eq!(e.text_lines(info.id, 0).unwrap(), result.lines);
+
+    // Deleting the words of a bulleted line takes its bullet too.
+    let bullet = result.lines.iter().position(|l| !l.editable).expect("the fixture has bullets");
+    let words = result.lines[bullet + 1].clone();
+    let after = e.edit_text(info.id, 0, edit(words.rect, "")).unwrap();
+    assert_eq!(after.lines.len(), result.lines.len() - 2);
+    e.close(info.id).unwrap();
+}
+
+#[test]
+fn a_bold_word_keeps_its_look_and_the_rest_of_the_line_moves_along() {
+    let e = engine();
+    let info = e.open(&copy_of("embedded-fonts.pdf", "bold"), None).unwrap();
+    let lines = e.text_lines(info.id, 0).unwrap();
+    let at = lines.iter().position(|l| l.text == "Important:").expect("the bold word is its own stretch");
+    assert!(lines[at].bold && !lines[at + 1].bold);
+    let (word, next) = (lines[at].clone(), lines[at + 1].clone());
+    assert!((next.baseline - word.baseline).abs() < 0.1, "they share a line");
+    let gap = next.rect.x - (word.rect.x + word.rect.w);
+
+    let result = e.edit_text(info.id, 0, edit(word.rect, "Note:")).unwrap();
+    let (new_word, new_next) = (&result.lines[at], &result.lines[at + 1]);
+    assert_eq!((new_word.text.as_str(), new_word.bold), ("Note:", true));
+    assert_eq!((new_next.text.as_str(), new_next.bold), (next.text.as_str(), false));
+    assert!(new_word.rect.w < word.rect.w - 10.0, "the shorter word takes less room");
+    let new_gap = new_next.rect.x - (new_word.rect.x + new_word.rect.w);
+    assert!((new_gap - gap).abs() < 0.6, "the rest closed up: gap {gap} became {new_gap}");
+    // The line below did not move.
+    assert_eq!(result.lines[at + 4].rect, lines[at + 4].rect);
+    e.close(info.id).unwrap();
+}
+
+#[test]
+fn a_chosen_font_size_and_colour_are_applied() {
+    let e = engine();
+    let info = e.open(&copy_of("embedded-fonts.pdf", "style"), None).unwrap();
+    let lines = e.text_lines(info.id, 0).unwrap();
+    let line = lines.iter().find(|l| !l.bold && l.text.split_whitespace().count() >= 6).unwrap().clone();
+    let family = Engine::font_families().into_iter().find(|f| f.contains("Mono")).expect("a fixed-width font is installed");
+    let request = TextEdit { font: Some(family.clone()), size: Some(line.size * 2.0), color: Some("#c00000".into()), bold: Some(true), ..edit(line.rect, "Big red words") };
+    let result = e.edit_text(info.id, 0, request).unwrap();
+    assert_eq!(result.substituted, None, "the font asked for was used");
+    let changed = result.lines.iter().find(|l| l.text == "Big red words").unwrap();
+    assert_eq!(changed.font, family);
+    assert!((changed.size - line.size * 2.0).abs() < 0.11);
+    assert_eq!(changed.color, "#c00000");
+    assert!(changed.bold);
+    e.close(info.id).unwrap();
+}
+
+#[test]
+fn new_words_can_be_added_anywhere_on_the_page() {
+    let e = engine();
+    let path = copy_of("basic.pdf", "add");
+    let info = e.open(&path, None).unwrap();
+    let before = e.text_lines(info.id, 0).unwrap();
+    let family = Engine::font_families().into_iter().next().expect("a font is installed");
+    let new = NewText { x: 100.0, y: 500.0, text: "Added later".into(), font: family, size: 14.0, color: "#003399".into(), bold: false, italic: false };
+    let result = e.add_text(info.id, 0, new.clone()).unwrap();
+    assert_eq!(result.lines.len(), before.len() + 1);
+    let added = result.lines.iter().find(|l| l.text == "Added later").unwrap();
+    assert!((added.rect.x - 100.0).abs() < 2.0 && (added.baseline - 500.0).abs() < 0.3, "{:?}", added.rect);
+    assert!((added.size - 14.0).abs() < 0.11);
+    assert_eq!(added.color, "#003399");
+
+    assert!(e.add_text(info.id, 0, NewText { text: "  ".into(), ..new.clone() }).is_err());
+    assert!(e.add_text(info.id, 0, NewText { x: -5.0, ..new.clone() }).is_err());
+    assert!(e.add_text(info.id, 0, NewText { size: 0.0, ..new }).is_err());
+
+    e.save(info.id, None).unwrap();
+    e.close(info.id).unwrap();
+    let again = e.open(&path, None).unwrap();
+    assert!(page_words(again.id).contains("Added later"));
+    e.close(again.id).unwrap();
+}
+
+#[test]
+fn text_on_a_turned_page_is_edited_in_place() {
+    let e = engine();
+    let info = e.open(&copy_of("rotated.pdf", "turned"), None).unwrap();
+    let lines = e.text_lines(info.id, 0).unwrap();
+    let Some(line) = lines.iter().find(|l| l.editable).cloned() else {
+        // Text that runs sideways as shown is listed but not offered for editing.
+        assert!(lines.iter().all(|l| !l.editable));
+        return;
+    };
+    let result = e.edit_text(info.id, 0, edit(line.rect, "Turned")).unwrap();
+    let changed = result.lines.iter().find(|l| l.text == "Turned").unwrap();
+    assert!((changed.rect.x - line.rect.x).abs() < 1.0 && (changed.baseline - line.baseline).abs() < 0.5);
+    e.close(info.id).unwrap();
+}

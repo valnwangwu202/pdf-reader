@@ -15,6 +15,8 @@ use pdfium_render::prelude::{Pdfium, PdfiumLibraryBindingsAccessor};
 
 use crate::annotations;
 use crate::convert;
+use crate::fonts;
+use crate::textedit;
 use crate::error::{Error, Result};
 use crate::geometry::PageGeometry;
 use crate::pdfium::{self, Document, Lib, OpenError, Page, Target};
@@ -154,6 +156,9 @@ enum Request {
         change: FieldChange,
         reply: Reply<Vec<FormField>>,
     },
+    TextLines { doc: DocId, page: u32, reply: Reply<Vec<TextLine>> },
+    EditText { doc: DocId, page: u32, edit: TextEdit, reply: Reply<TextEditResult> },
+    AddText { doc: DocId, page: u32, text: NewText, reply: Reply<TextEditResult> },
     PageContent {
         doc: DocId,
         page: u32,
@@ -398,6 +403,26 @@ impl Engine {
         })
     }
 
+    /// The page's own text, line by line, for editing.
+    pub fn text_lines(&self, doc: DocId, page: u32) -> Result<Vec<TextLine>> {
+        self.call(Priority::Interactive, |reply| Request::TextLines { doc, page, reply })
+    }
+
+    /// Changes or deletes one line of the page's text. Nothing is written until `save`.
+    pub fn edit_text(&self, doc: DocId, page: u32, edit: TextEdit) -> Result<TextEditResult> {
+        self.call(Priority::Interactive, |reply| Request::EditText { doc, page, edit, reply })
+    }
+
+    /// Sets new text on the page, as part of the page itself rather than as an annotation.
+    pub fn add_text(&self, doc: DocId, page: u32, text: NewText) -> Result<TextEditResult> {
+        self.call(Priority::Interactive, |reply| Request::AddText { doc, page, text, reply })
+    }
+
+    /// The font families installed on this computer that text can be set in.
+    pub fn font_families() -> Vec<String> {
+        fonts::families()
+    }
+
     /// Everything on a page that goes into a Word document: each character with its
     /// font and position, and the pictures.
     pub fn page_content(&self, doc: DocId, page: u32) -> Result<convert::PageInput> {
@@ -449,7 +474,21 @@ struct OpenDoc<'a> {
     page_count: u32,
     path: PathBuf,
     password: Option<String>,
+    /// Which characters each font stored in the file can draw; filled in on the first text edit.
+    font_chars: Option<textedit::FontChars>,
+    /// Fonts from this computer already put into the document, so each goes in once.
+    loaded_fonts: Vec<(fontdb::ID, usize)>,
     document: Document<'a>,
+}
+
+impl Drop for OpenDoc<'_> {
+    fn drop(&mut self) {
+        // Pages go first: their text may still be using the fonts.
+        self.pages.clear();
+        for (_, font) in self.loaded_fonts.drain(..) {
+            self.document.close_font(font);
+        }
+    }
 }
 
 impl<'a> OpenDoc<'a> {
@@ -645,6 +684,15 @@ impl<'a> Worker<'a> {
             } => {
                 let _ = reply.send(self.set_form_field(doc, page, index, change));
             }
+            Request::TextLines { doc, page, reply } => {
+                let _ = reply.send(self.text_lines(doc, page));
+            }
+            Request::EditText { doc, page, edit, reply } => {
+                let _ = reply.send(self.edit_text(doc, page, edit));
+            }
+            Request::AddText { doc, page, text, reply } => {
+                let _ = reply.send(self.add_text(doc, page, text));
+            }
             Request::PageContent { doc, page, reply } => {
                 let _ = reply.send(self.page_content(doc, page));
             }
@@ -695,6 +743,8 @@ impl<'a> Worker<'a> {
             page_count: info.page_count,
             path: path.to_owned(),
             password: password.map(str::to_owned),
+            font_chars: None,
+            loaded_fonts: Vec::new(),
             document,
         };
         Ok((doc, info))
@@ -754,6 +804,168 @@ impl<'a> Worker<'a> {
         let (fresh, info) = self.load(id, &target, password.as_deref())?;
         self.docs.insert(id, fresh);
         Ok(info)
+    }
+
+    fn text_lines(&mut self, id: DocId, page: u32) -> Result<Vec<TextLine>> {
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        let loaded = doc.page(page)?;
+        Ok(textedit::lines(&loaded.page.text_pieces(), &loaded.geometry).into_iter().map(|l| l.line).collect())
+    }
+
+    fn edit_text(&mut self, id: DocId, page: u32, edit: TextEdit) -> Result<TextEditResult> {
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        doc.page(page)?;
+        if doc.font_chars.is_none() {
+            doc.font_chars = Some(textedit::font_chars(&doc.document, doc.page_count));
+        }
+        let loaded = doc.pages.front().unwrap();
+        let pieces = loaded.page.text_pieces();
+        let lines = textedit::lines(&pieces, &loaded.geometry);
+        let bad = |why: &str| Error::BadRequest(why.to_owned());
+        let close = |a: &Rect, b: &Rect| (a.x - b.x).abs() < 1.0 && (a.y - b.y).abs() < 1.0 && (a.w - b.w).abs() < 1.5 && (a.h - b.h).abs() < 1.5;
+        let target = lines.iter().find(|l| close(&l.line.rect, &edit.rect)).ok_or_else(|| bad("that text has changed since it was shown; click it again"))?;
+        if !target.line.editable {
+            return Err(bad("this text cannot be edited"));
+        }
+        let first = &pieces[target.pieces[0]];
+        let mut text = textedit::clean(&edit.text);
+        if !text.is_empty() {
+            // The spaces at the ends of the old text keep it apart from its neighbours.
+            let lead = &target.raw[..target.raw.len() - target.raw.trim_start().len()];
+            let trail = &target.raw[target.raw.trim_end().len()..];
+            text = format!("{lead}{text}{trail}");
+        }
+        let bold = edit.bold.unwrap_or(target.line.bold);
+        let italic = edit.italic.unwrap_or(target.line.italic);
+        let restyled = edit.font.is_some() || bold != target.line.bold || italic != target.line.italic;
+        let key = (first.font.clone(), first.font_bytes);
+        let own_font_can = |c: char| {
+            if first.embedded {
+                doc.font_chars.as_ref().is_some_and(|all| all.get(&key).is_some_and(|set| set.contains(&c)))
+            } else {
+                // A font the file only names is drawn from a stand-in that has every Western letter.
+                (' '..='\u{00FF}').contains(&c)
+            }
+        };
+        // The new text starts where the old began and keeps its direction and size.
+        let mut matrix = first.matrix;
+        matrix[4] = first.origin.0;
+        matrix[5] = first.origin.1;
+        if let Some(size) = edit.size.filter(|s| (1.0..=400.0).contains(s) && first.size > 0.0) {
+            let k = size / first.size;
+            for v in &mut matrix[..4] {
+                *v *= k;
+            }
+        }
+        let color = edit.color.as_deref().and_then(annotations::parse_color).unwrap_or(first.color);
+        let nominal = if first.nominal > 0.0 { first.nominal } else { 1.0 };
+        let mut remove: Vec<usize> = target.pieces.iter().map(|i| pieces[*i].object).collect();
+        if text.is_empty() && target.followers.is_empty() {
+            // Nothing is left for the line's bullet to mark.
+            remove.extend(target.bullet.iter().filter(|i| pieces[**i].top_level).map(|i| pieces[*i].object));
+        }
+        let followers: Vec<usize> = target.followers.iter().map(|i| pieces[*i].object).filter(|o| !remove.contains(o)).collect();
+        let (dx, dy) = textedit::direction(first);
+        let old_reach = target.pieces.iter().map(|i| textedit::reach(&pieces[*i])).fold(f32::MIN, f32::max);
+        let squeezed = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        let mut substituted = None;
+        // Where the new text reaches to along the line; a deleted stretch reaches nowhere.
+        let mut new_reach = first.origin.0 * dx + first.origin.1 * dy;
+        if !text.is_empty() {
+            let mut made = None;
+            if !restyled && text.chars().all(own_font_can) {
+                // The file's own font, kept only if the words read back as typed: some
+                // fonts number their letters in ways that cannot be written to.
+                if let Some(object) = loaded.page.make_text(&doc.document, &pdfium::FontSource::SameAs(first.object), nominal, matrix, color, &text, Some(first.object)) {
+                    match loaded.page.text_pieces().into_iter().find(|p| p.object == object) {
+                        Some(piece) if squeezed(&piece.text) == squeezed(&text) => made = Some(piece),
+                        _ => loaded.page.remove_objects(&[object]),
+                    }
+                }
+            }
+            if made.is_none() {
+                let family = edit.font.clone().unwrap_or_else(|| target.line.font.clone());
+                let wanted = fonts::Wanted {
+                    family: &family,
+                    bold,
+                    italic,
+                    class: fonts::class_of(&first.font, first.flags & 1 != 0, first.flags & 2 != 0),
+                    text: &text,
+                };
+                let found = fonts::closest(&wanted).ok_or_else(|| bad("no font on this computer can draw those characters"))?;
+                let font = match doc.loaded_fonts.iter().find(|(id, _)| *id == found.id) {
+                    Some((_, font)) => *font,
+                    None => {
+                        let font = doc.document.load_font(&found.data).ok_or_else(|| Error::Engine("the font could not be used".into()))?;
+                        doc.loaded_fonts.push((found.id, font));
+                        font
+                    }
+                };
+                let object = loaded
+                    .page
+                    .make_text(&doc.document, &pdfium::FontSource::Loaded(font), nominal, matrix, color, &text, Some(first.object))
+                    .ok_or_else(|| Error::Engine("the text could not be changed".into()))?;
+                made = loaded.page.text_pieces().into_iter().find(|p| p.object == object);
+                if edit.font.as_deref() != Some(found.family.as_str()) {
+                    substituted = Some(found.family);
+                }
+            }
+            if let Some(piece) = &made {
+                new_reach = textedit::reach(piece);
+            }
+        }
+        loaded.page.remove_objects(&remove);
+        // The rest of the line moves up or along to meet the new words.
+        let by = new_reach - old_reach;
+        if !followers.is_empty() && by.abs() > 0.01 {
+            loaded.page.shift_objects(&followers, by * dx, by * dy);
+        }
+        loaded.page.generate_content();
+        let lines = textedit::lines(&loaded.page.text_pieces(), &loaded.geometry).into_iter().map(|l| l.line).collect();
+        doc.text.retain(|(p, _)| *p != page);
+        doc.search_text.remove(&page);
+        Ok(TextEditResult { lines, substituted })
+    }
+
+    fn add_text(&mut self, id: DocId, page: u32, new: NewText) -> Result<TextEditResult> {
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        doc.page(page)?;
+        let bad = |why: &str| Error::BadRequest(why.to_owned());
+        let text = textedit::clean(&new.text);
+        if text.trim().is_empty() {
+            return Err(bad("there is nothing to add"));
+        }
+        if !(1.0..=400.0).contains(&new.size) {
+            return Err(bad("that text size is not usable"));
+        }
+        let loaded = doc.pages.front().unwrap();
+        let g = &loaded.geometry;
+        if new.x < 0.0 || new.y < 0.0 || new.x > g.view_w || new.y > g.view_h {
+            return Err(bad("that spot is not on the page"));
+        }
+        let wanted = fonts::Wanted { family: &new.font, bold: new.bold, italic: new.italic, class: fonts::class_of(&new.font, false, false), text: &text };
+        let found = fonts::closest(&wanted).ok_or_else(|| bad("no font on this computer can draw those characters"))?;
+        let font = match doc.loaded_fonts.iter().find(|(id, _)| *id == found.id) {
+            Some((_, font)) => *font,
+            None => {
+                let font = doc.document.load_font(&found.data).ok_or_else(|| Error::Engine("the font could not be used".into()))?;
+                doc.loaded_fonts.push((found.id, font));
+                font
+            }
+        };
+        let substituted = (!found.family.eq_ignore_ascii_case(&new.font)).then_some(found.family);
+        let color = annotations::parse_color(&new.color).unwrap_or([0, 0, 0]);
+        let matrix = g.text_matrix(new.x, new.y);
+        loaded
+            .page
+            .make_text(&doc.document, &pdfium::FontSource::Loaded(font), new.size, matrix, color, &text, None)
+            .ok_or_else(|| Error::Engine("the text could not be added".into()))?;
+        loaded.page.generate_content();
+        let lines = textedit::lines(&loaded.page.text_pieces(), &loaded.geometry).into_iter().map(|l| l.line).collect();
+        doc.text.retain(|(p, _)| *p != page);
+        doc.search_text.remove(&page);
+        Ok(TextEditResult { lines, substituted })
     }
 
     fn page_content(&mut self, id: DocId, page: u32) -> Result<convert::PageInput> {
