@@ -418,7 +418,11 @@ fn text_box(block: &[Piece]) -> TextBox {
                     // they are as often the cells of a table as a sentence.
                     false
                 } else {
-                    !short && !moved
+                    // One word on a line of its own proves nothing by reaching the edge:
+                    // it is as likely an entry in a column of a table.
+                    let text = prev.text();
+                    let lone = !text.contains(' ') && !text.ends_with('-');
+                    !short && !moved && !lone
                 }
             }
         };
@@ -796,6 +800,12 @@ mod tests {
             texts(&boxes_of(&p, &[])),
             vec![vec!["The type plate holds extensive prod\u{AD}uct information for you.".to_owned(), "Stick the label where it is easily found again for later use, please.".to_owned()]]
         );
+    }
+
+    #[test]
+    fn single_words_under_each_other_stay_apart() {
+        let p = page(vec![line("A", 50.0, 100.0, 10.0), line("A", 50.0, 112.0, 10.0), line("bar", 50.0, 124.0, 10.0)]);
+        assert_eq!(texts(&boxes_of(&p, &[])), vec![vec!["A".to_owned(), "A".to_owned(), "bar".to_owned()]]);
     }
 
     #[test]
