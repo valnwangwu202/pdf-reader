@@ -121,3 +121,18 @@ fn stopping_part_way_leaves_no_file() {
     assert!(!target.exists());
     e.close(info.id).unwrap();
 }
+
+#[test]
+fn a_ruled_table_comes_across_as_a_table() {
+    let (xml, _) = convert("embedded-fonts.pdf");
+    assert_eq!(xml.matches("<w:tbl>").count(), 1);
+    assert_eq!(xml.matches("<w:tr>").count(), 4, "a heading row and three months");
+    assert_eq!(xml.matches("<w:tc>").count(), 12);
+    let table = &xml[xml.find("<w:tbl>").unwrap()..xml.find("</w:tbl>").unwrap()];
+    for words in ["Month", "Amount due", "Paid on", "January", "€1,200.00", "1 Feb"] {
+        assert!(table.contains(words), "{words:?} is in the table");
+    }
+    // The table's words are in the table only, and the text round it is still there.
+    assert_eq!(xml.matches("Amount due").count(), 1);
+    assert!(!table.contains("Rent schedule") && xml.contains("Rent schedule"));
+}

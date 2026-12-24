@@ -35,6 +35,8 @@ pub struct PageInput {
     pub height: f32,
     pub glyphs: Vec<Glyph>,
     pub images: Vec<Picture>,
+    /// Straight ruled lines (table borders mostly), each as the thin box it covers.
+    pub rules: Vec<crate::Rect>,
 }
 
 /// A picture on a page, already encoded as PNG.
@@ -92,8 +94,38 @@ impl Paragraph {
     }
 }
 
+/// A table: ruled rows and columns with text in the cells.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Table {
+    /// Distance of its left edge from the left margin, in points.
+    pub indent: f32,
+    /// Width of each column, in points.
+    pub columns: Vec<f32>,
+    /// Row by row, the cells from left to right. The spans of a row add up to the
+    /// number of columns.
+    pub rows: Vec<Vec<Cell>>,
+    /// The height of each row as ruled, in points.
+    pub row_heights: Vec<f32>,
+    pub page_break_before: bool,
+}
+
+/// One cell of a table.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Cell {
+    pub paragraphs: Vec<Paragraph>,
+    /// How many columns it reaches across; 1 for an ordinary cell.
+    pub span: usize,
+}
+
+impl Cell {
+    pub fn text(&self) -> String {
+        self.paragraphs.iter().map(Paragraph::text).collect::<Vec<_>>().join("|")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
+    Table(Table),
     Paragraph(Paragraph),
     Picture {
         picture: Picture,

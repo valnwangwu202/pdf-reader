@@ -26,6 +26,7 @@ const FPDFBITMAP_BGR: c_int = 2;
 const FPDFBITMAP_BGRX: c_int = 3;
 const FPDFBITMAP_BGRA: c_int = 4;
 const PAGEOBJ_IMAGE: c_int = 3;
+const PAGEOBJ_PATH: c_int = 2;
 const PDFACTION_GOTO: c_ulong = 1;
 const PDFACTION_URI: c_ulong = 3;
 const PDFDEST_VIEW_XYZ: c_ulong = 1;
@@ -1100,6 +1101,45 @@ impl<'a> Page<'a> {
                 }
             }
         }
+    }
+
+    /// The straight lines ruled on the page, each as the thin box it covers: the
+    /// borders of tables, mostly. An outlined box counts as its four sides.
+    pub fn rules(&self) -> Vec<UserRect> {
+        const THIN: f32 = 3.0;
+        const LONG: f32 = 6.0;
+        let lib = self.lib;
+        let count = unsafe { lib.FPDFPage_CountObjects(self.handle) }.max(0);
+        let mut out = Vec::new();
+        for i in 0..count {
+            let object = unsafe { lib.FPDFPage_GetObject(self.handle, i) };
+            if object.is_null() || unsafe { lib.FPDFPageObj_GetType(object) } != PAGEOBJ_PATH {
+                continue;
+            }
+            let (mut l, mut b, mut r, mut t) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            if unsafe { lib.FPDFPageObj_GetBounds(object, &mut l, &mut b, &mut r, &mut t) } == 0 {
+                continue;
+            }
+            let (w, h) = (r - l, t - b);
+            if (w <= THIN && h >= LONG) || (h <= THIN && w >= LONG) {
+                out.push(UserRect { left: l, bottom: b, right: r, top: t });
+            } else if w >= LONG && h >= LONG {
+                // A box drawn in outline and nothing else: four straight sides.
+                let (mut fill, mut stroke): (c_int, FPDF_BOOL) = (0, 0);
+                let drawn = unsafe { lib.FPDFPath_GetDrawMode(object, &mut fill, &mut stroke) } != 0;
+                let segments = unsafe { lib.FPDFPath_CountSegments(object) };
+                if drawn && stroke != 0 && fill == 0 && (4..=6).contains(&segments) {
+                    out.push(UserRect { left: l, bottom: b, right: r, top: b });
+                    out.push(UserRect { left: l, bottom: t, right: r, top: t });
+                    out.push(UserRect { left: l, bottom: b, right: l, top: t });
+                    out.push(UserRect { left: r, bottom: b, right: r, top: t });
+                }
+            }
+            if out.len() > 4000 {
+                break;
+            }
+        }
+        out
     }
 
     /// How much of the page its largest picture covers, from 0 to 1. A scanned page is

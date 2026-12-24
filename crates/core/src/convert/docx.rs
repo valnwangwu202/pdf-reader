@@ -188,6 +188,55 @@ fn paragraph_xml(p: &Paragraph, flow: &Flow, out: &mut String) {
     out.push_str("</w:p>");
 }
 
+fn table_xml(table: &super::Table, flow: &Flow, out: &mut String) {
+    if table.page_break_before {
+        // A table cannot itself ask for a new page; a hairline paragraph before it does.
+        out.push_str(r#"<w:p><w:pPr><w:pageBreakBefore/><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>"#);
+    }
+    let total: i32 = table.columns.iter().map(|w| twips(*w)).sum();
+    let _ = write!(
+        out,
+        r#"<w:tbl><w:tblPr><w:tblW w:w="{total}" w:type="dxa"/><w:tblInd w:w="{}" w:type="dxa"/><w:tblBorders>"#,
+        twips(table.indent.max(0.0))
+    );
+    for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+        let _ = write!(out, r#"<w:{side} w:val="single" w:sz="4" w:space="0" w:color="000000"/>"#);
+    }
+    out.push_str(r#"</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="70" w:type="dxa"/><w:right w:w="70" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>"#);
+    for width in &table.columns {
+        let _ = write!(out, r#"<w:gridCol w:w="{}"/>"#, twips(*width));
+    }
+    out.push_str("</w:tblGrid>");
+    for (index, row) in table.rows.iter().enumerate() {
+        out.push_str("<w:tr>");
+        // Rows are at least as tall as they were ruled; more text makes them grow.
+        if let Some(height) = table.row_heights.get(index).filter(|h| **h > 0.0) {
+            let _ = write!(out, r#"<w:trPr><w:trHeight w:val="{}" w:hRule="atLeast"/></w:trPr>"#, twips(*height));
+        }
+        let mut column = 0;
+        for cell in row {
+            let span = cell.span.max(1);
+            let width: f32 = table.columns.iter().skip(column).take(span).sum();
+            column += span;
+            let _ = write!(out, r#"<w:tc><w:tcPr><w:tcW w:w="{}" w:type="dxa"/>"#, twips(width));
+            if span > 1 {
+                let _ = write!(out, r#"<w:gridSpan w:val="{span}"/>"#);
+            }
+            out.push_str(r#"<w:vAlign w:val="center"/></w:tcPr>"#);
+            for paragraph in &cell.paragraphs {
+                paragraph_xml(paragraph, flow, out);
+            }
+            // Word insists on a paragraph in every cell, even an empty one.
+            if cell.paragraphs.is_empty() {
+                out.push_str("<w:p/>");
+            }
+            out.push_str("</w:tc>");
+        }
+        out.push_str("</w:tr>");
+    }
+    out.push_str("</w:tbl>");
+}
+
 fn picture_xml(picture: &Picture, number: usize, page_break: bool, flow: &Flow, out: &mut String) {
     // Never wider than the text area, or Word would push it off the page.
     let room = (flow.page_width - flow.margin_left - flow.margin_right).max(72.0);
@@ -219,8 +268,16 @@ fn document_xml(flow: &Flow) -> String {
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>"#,
     );
     let mut pictures = 0;
-    for block in &flow.blocks {
+    for (index, block) in flow.blocks.iter().enumerate() {
         match block {
+            Block::Table(table) => {
+                table_xml(table, flow, &mut out);
+                // Two tables in a row would run together, and a document cannot end on
+                // a table: a hairline paragraph keeps them apart.
+                if !matches!(flow.blocks.get(index + 1), Some(Block::Paragraph(_) | Block::Picture { .. })) {
+                    out.push_str(r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>"#);
+                }
+            }
             Block::Paragraph(p) => paragraph_xml(p, flow, &mut out),
             Block::Picture {
                 picture,
@@ -472,5 +529,29 @@ mod tests {
             xml.contains(r#"<wp:extent cx="5727700" cy="2863850"/>"#),
             "{xml}"
         );
+    }
+
+    #[test]
+    fn a_table_is_written_with_borders_and_a_paragraph_in_every_cell() {
+        use crate::convert::Cell;
+        let cell = |text: &str| Cell { paragraphs: vec![Paragraph { runs: vec![run(text)], ..Default::default() }], span: 1 };
+        let table = crate::convert::Table {
+            indent: 12.0,
+            columns: vec![100.0, 50.0],
+            rows: vec![vec![Cell { span: 2, ..cell("Rent") }], vec![cell("Month"), cell("Paid")], vec![cell("January"), Cell { paragraphs: Vec::new(), span: 1 }]],
+            row_heights: vec![20.0, 15.0, 15.0],
+            page_break_before: false,
+        };
+        let xml = document_xml(&flow(vec![Block::Table(table.clone()), Block::Table(table)]));
+        assert_eq!(xml.matches("<w:tbl>").count(), 2);
+        assert_eq!(xml.matches("<w:tr>").count(), 6);
+        assert_eq!(xml.matches("<w:tc>").count(), 10);
+        assert!(xml.contains(r#"<w:tr><w:trPr><w:trHeight w:val="400" w:hRule="atLeast"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:gridSpan w:val="2"/>"#), "the heading reaches across both columns");
+        assert!(xml.contains(r#"<w:tblW w:w="3000" w:type="dxa"/><w:tblInd w:w="240" w:type="dxa"/>"#));
+        assert!(xml.contains(r#"<w:gridCol w:w="2000"/><w:gridCol w:w="1000"/>"#));
+        assert!(xml.contains(r#"<w:insideV w:val="single""#));
+        assert!(xml.contains(r#"<w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr><w:p/></w:tc>"#), "an empty cell still holds a paragraph");
+        // Something stands between the two tables, and after the last one.
+        assert_eq!(xml.matches("</w:tbl><w:p>").count(), 2);
     }
 }

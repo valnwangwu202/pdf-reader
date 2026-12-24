@@ -1327,11 +1327,13 @@ impl<'a> Worker<'a> {
                 });
             }
         }
+        let rules = loaded.page.rules().iter().map(|r| g.rect_to_view(r)).collect();
         Ok(convert::PageInput {
             width: g.view_w,
             height: g.view_h,
             glyphs,
             images,
+            rules,
         })
     }
 
