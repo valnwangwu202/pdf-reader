@@ -1,8 +1,19 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { FitMode } from "../lib/layout";
-import { IconDown, IconMinus, IconPlus, IconPrint, IconSearch, IconSidebar, IconUp } from "./icons";
+import {
+  IconDown,
+  IconMinus,
+  IconPlus,
+  IconPrint,
+  IconWord,
+  IconSearch,
+  IconSidebar,
+  IconUp,
+} from "./icons";
 
 interface Props {
+  /** Save the document as a Word file. */
+  onWord(): void;
   /** Folded away to leave more room for the page. */
   collapsed?: boolean;
   page: number;
@@ -35,18 +46,33 @@ export function Toolbar(props: Props) {
   };
 
   const percent = `${Math.round(zoom * 100)}%`;
-  const selectValue = fit === "width" ? "fit-width" : fit === "page" ? "fit-page" : "custom";
+  const selectValue =
+    fit === "width" ? "fit-width" : fit === "page" ? "fit-page" : "custom";
 
   return (
     <div className={props.collapsed ? "toolbar collapsed" : "toolbar"}>
-      <button className={props.sidebarOpen ? "tool active" : "tool"} onClick={props.onToggleSidebar} title="Show or hide the side panel (F4)">
+      <button
+        className={props.sidebarOpen ? "tool active" : "tool"}
+        onClick={props.onToggleSidebar}
+        title="Show or hide the side panel (F4)"
+      >
         <IconSidebar />
       </button>
       <div className="tool-sep" />
-      <button className="tool" onClick={() => props.onPage(page - 1)} disabled={page <= 0} title="Previous page">
+      <button
+        className="tool"
+        onClick={() => props.onPage(page - 1)}
+        disabled={page <= 0}
+        title="Previous page"
+      >
         <IconUp />
       </button>
-      <button className="tool" onClick={() => props.onPage(page + 1)} disabled={page >= pageCount - 1} title="Next page">
+      <button
+        className="tool"
+        onClick={() => props.onPage(page + 1)}
+        disabled={page >= pageCount - 1}
+        title="Next page"
+      >
         <IconDown />
       </button>
       <input
@@ -66,7 +92,11 @@ export function Toolbar(props: Props) {
       />
       <span className="page-count">of {pageCount}</span>
       <div className="tool-sep" />
-      <button className="tool" onClick={() => props.onZoomStep(-1)} title="Zoom out (Ctrl+-)">
+      <button
+        className="tool"
+        onClick={() => props.onZoomStep(-1)}
+        title="Zoom out (Ctrl+-)"
+      >
         <IconMinus />
       </button>
       <select
@@ -83,21 +113,40 @@ export function Toolbar(props: Props) {
         <option value="custom" hidden>
           {percent}
         </option>
-        <option value="fit-width">Fit width{fit === "width" ? ` (${percent})` : ""}</option>
-        <option value="fit-page">Fit page{fit === "page" ? ` (${percent})` : ""}</option>
+        <option value="fit-width">
+          Fit width{fit === "width" ? ` (${percent})` : ""}
+        </option>
+        <option value="fit-page">
+          Fit page{fit === "page" ? ` (${percent})` : ""}
+        </option>
         {PRESETS.map((p) => (
           <option key={p} value={p}>
             {Math.round(p * 100)}%
           </option>
         ))}
       </select>
-      <button className="tool" onClick={() => props.onZoomStep(1)} title="Zoom in (Ctrl++)">
+      <button
+        className="tool"
+        onClick={() => props.onZoomStep(1)}
+        title="Zoom in (Ctrl++)"
+      >
         <IconPlus />
       </button>
       {props.children && <div className="tool-sep" />}
       {props.children}
       <div className="tool-spacer" />
-      <button className="tool print-button" onClick={props.onPrint} title="Print (Ctrl+P)">
+      <button
+        className="tool word-button"
+        onClick={props.onWord}
+        title="Save as a Word document"
+      >
+        <IconWord />
+      </button>
+      <button
+        className="tool print-button"
+        onClick={props.onPrint}
+        title="Print (Ctrl+P)"
+      >
         <IconPrint />
       </button>
       <button className="tool" onClick={props.onFind} title="Find (Ctrl+F)">

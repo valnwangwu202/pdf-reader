@@ -194,6 +194,13 @@ pub async fn save_document(
     blocking(move || engine.save(doc, path.map(Into::into))).await
 }
 
+/// Converts the document to a Word file at `path`.
+#[tauri::command]
+pub async fn export_word(state: State<'_, AppState>, doc: DocId, page_count: u32, title: String, path: String) -> CmdResult<()> {
+    let engine = state.engine.clone();
+    blocking(move || pdf_core::convert::export_docx(&engine, doc, page_count, &title, std::path::Path::new(&path), &CancelToken::new(), |_| {})).await
+}
+
 /// The fillable form controls on a page.
 #[tauri::command]
 pub async fn form_fields(

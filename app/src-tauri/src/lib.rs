@@ -62,6 +62,7 @@ pub fn run() {
             commands::set_annotation_contents,
             commands::save_document,
             commands::edit_pages,
+            commands::export_word,
             commands::form_fields,
             commands::set_form_field,
             commands::extract_pages,

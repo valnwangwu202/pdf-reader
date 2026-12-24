@@ -232,6 +232,8 @@ export interface Backend {
   setAnnotationContents(doc: number, page: number, id: string, contents: string): Promise<Annotation>;
   /** Saves over the document's own file, or to `path`. */
   saveDocument(doc: number, path?: string): Promise<DocInfo>;
+  /** Writes the document as an editable Word file (.docx). */
+  exportWord(doc: DocInfo, path: string): Promise<void>;
   formFields(doc: number, page: number): Promise<FormField[]>;
   /** Fills in one control; returns the page's controls as they are afterwards. */
   setFormField(doc: number, page: number, index: number, change: FieldChange): Promise<FormField[]>;
@@ -267,6 +269,7 @@ export const backend: Backend = {
   removeAnnotation: (doc, page, id) => invoke("remove_annotation", { doc, page, id }),
   setAnnotationContents: (doc, page, id, contents) => invoke("set_annotation_contents", { doc, page, id, contents }),
   saveDocument: (doc, path) => invoke("save_document", { doc, path: path ?? null }),
+  exportWord: (doc, path) => invoke("export_word", { doc: doc.id, pageCount: doc.pageCount, title: doc.title ?? "", path }),
   formFields: (doc, page) => invoke("form_fields", { doc, page }),
   setFormField: (doc, page, index, change) => invoke("set_form_field", { doc, page, index, change }),
   editPages: (doc, edit) => invoke("edit_pages", { doc, edit }),

@@ -180,6 +180,12 @@ export const IconSign = () => (
     <path d="M3 21h18" />
   </Icon>
 );
+export const IconWord = () => (
+  <Icon>
+    <path d="M13 3H6v18h12V8z" />
+    <path d="M13 3v5h5M8.500 12l1.200 5 2.300-4 2.300 4 1.200-5" />
+  </Icon>
+);
 export const IconText = () => (
   <Icon>
     <path d="M5 6V4h14v2M12 4v16M9 20h6" />

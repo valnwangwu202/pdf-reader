@@ -245,6 +245,17 @@ describe("opening a document", () => {
     await save(app, "thumbnails");
   });
 
+  it("saves the document as a Word file", async () => {
+    assert.equal(await app.run(`return !!document.querySelector('.word-button')`), true);
+    const { mkdtempSync, statSync, readFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const target = join(mkdtempSync(join(tmpdir(), "pdf-reader-e2e-")), "basic.docx");
+    await app.runAsync(`await window.__exportWord(arguments[0])`, target);
+    assert.ok(statSync(target).size > 1500, "a Word file was written");
+    // A .docx is a zip: it starts with "PK".
+    assert.equal(readFileSync(target).subarray(0, 2).toString(), "PK");
+  });
+
   it("folds the toolbar away and brings it back", async () => {
     const height = () => app.run(`return document.querySelector('.doc:not([hidden]) .viewer').clientHeight`);
     const shown = () => app.run(`return getComputedStyle(document.querySelector('.doc:not([hidden]) .toolbar')).display !== 'none'`);

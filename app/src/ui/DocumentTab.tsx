@@ -209,6 +209,25 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
     [backend, doc, path, store],
   );
 
+  const [converting, setConverting] = useState(false);
+  const saveAsWord = useCallback(async () => {
+    if (converting) return;
+    const chosen = await saveDialog({ defaultPath: path.replace(/\.pdf$/i, "") + ".docx", filters: [{ name: "Word documents", extensions: ["docx"] }] });
+    if (!chosen) return;
+    setConverting(true);
+    callbacks.current.onNotice("Converting to Word...");
+    try {
+      await viewer.current?.flushForms();
+      await store.settled();
+      await backend.exportWord(doc, chosen);
+      callbacks.current.onNotice("Saved as a Word document.");
+    } catch (e) {
+      callbacks.current.onNotice(`Could not convert: ${describeError(e)}`);
+    } finally {
+      setConverting(false);
+    }
+  }, [backend, converting, doc, path, store]);
+
   const insertPages = useCallback(
     async (at: number) => {
       const chosen = await openDialog({ multiple: false, filters: [{ name: "PDF documents", extensions: ["pdf"] }] });
@@ -235,10 +254,11 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
       hooks.__viewer = instance;
       hooks.__annotations = store;
       (window as unknown as { __editPages?: typeof editPages }).__editPages = editPages;
+      (window as unknown as { __exportWord?: (to: string) => Promise<void> }).__exportWord = (to) => backend.exportWord(doc, to);
     } else {
       instance.suspend();
     }
-  }, [active, store, editPages]);
+  }, [active, store, editPages, backend, doc]);
 
   const find = useFind(
     doc,
@@ -392,6 +412,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
           setFindFocus((n) => n + 1);
         }}
         onPrint={openPrint}
+        onWord={() => void saveAsWord()}
       >
         <AnnotationTools
           tool={tool}
