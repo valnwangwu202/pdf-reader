@@ -145,10 +145,17 @@ pub(super) fn run_xml(run: &Run, flow: &Flow, heading: bool, out: &mut String) {
         if i > 0 {
             out.push_str("<w:tab/>");
         }
-        if !piece.is_empty() {
-            out.push_str(r#"<w:t xml:space="preserve">"#);
-            escape(piece, out);
-            out.push_str("</w:t>");
+        // A soft hyphen has its own mark in Word; written as a character it would show
+        // as a plain hyphen in the middle of a line.
+        for (j, part) in piece.split('\u{AD}').enumerate() {
+            if j > 0 {
+                out.push_str("<w:softHyphen/>");
+            }
+            if !part.is_empty() {
+                out.push_str(r#"<w:t xml:space="preserve">"#);
+                escape(part, out);
+                out.push_str("</w:t>");
+            }
         }
     }
     out.push_str("</w:r>");

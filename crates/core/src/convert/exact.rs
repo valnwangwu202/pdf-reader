@@ -780,6 +780,9 @@ mod tests {
         ];
         let xml = document_xml(&pages, &Flow { body_size: 10.0, body_font: "Arial".into(), ..Flow::default() });
         assert!(xml.contains("Hello there"));
+        let mut soft = String::new();
+        docx::run_xml(&Run { text: "prod\u{AD}uct".into(), size: 10.0, bold: false, italic: false, font: "Arial".into(), color: [0, 0, 0] }, &Flow { body_size: 10.0, body_font: "Arial".into(), ..Flow::default() }, false, &mut soft);
+        assert!(soft.contains(r#"prod</w:t><w:softHyphen/><w:t xml:space="preserve">uct"#), "{soft}");
         assert!(xml.contains(r#"<wp:posOffset>635000</wp:posOffset>"#), "the box is 50 points in");
         assert!(xml.contains(r#"behindDoc="1""#));
         assert_eq!(xml.matches("<w:sectPr>").count(), 2);
