@@ -312,6 +312,7 @@ pub async fn export_word(
     page_count: u32,
     title: String,
     path: String,
+    layout: Option<pdf_core::convert::WordLayout>,
 ) -> CmdResult<()> {
     let engine = state.engine.clone();
     blocking(move || {
@@ -321,6 +322,7 @@ pub async fn export_word(
             page_count,
             &title,
             std::path::Path::new(&path),
+            layout.unwrap_or_default(),
             &CancelToken::new(),
             |_| {},
         )

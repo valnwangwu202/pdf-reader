@@ -9,16 +9,16 @@ use zip::{CompressionMethod, ZipWriter};
 use super::{Align, Block, Flow, Paragraph, Picture, Run};
 
 /// Twentieths of a point, Word's unit for page sizes, margins and spacing.
-fn twips(points: f32) -> i32 {
+pub(super) fn twips(points: f32) -> i32 {
     (points * 20.0).round() as i32
 }
 
 /// English Metric Units, Word's unit for picture sizes.
-fn emu(points: f32) -> i64 {
+pub(super) fn emu(points: f32) -> i64 {
     (f64::from(points) * 12700.0).round() as i64
 }
 
-fn escape(text: &str, out: &mut String) {
+pub(super) fn escape(text: &str, out: &mut String) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -34,6 +34,54 @@ fn escape(text: &str, out: &mut String) {
 }
 
 /// The everyday name of a font, from the name stored in a PDF ("ABCDEF+TimesNewRomanPS-BoldMT").
+const KNOWN: [(&str, &str); 29] = [
+    ("timesnewroman", "Times New Roman"),
+    ("times", "Times New Roman"),
+    ("helvetica", "Arial"),
+    ("arial", "Arial"),
+    ("couriernew", "Courier New"),
+    ("courier", "Courier New"),
+    ("calibri", "Calibri"),
+    ("cambria", "Cambria"),
+    ("georgia", "Georgia"),
+    ("verdana", "Verdana"),
+    ("tahoma", "Tahoma"),
+    ("segoeui", "Segoe UI"),
+    ("garamond", "Garamond"),
+    ("palatino", "Palatino Linotype"),
+    ("bookantiqua", "Book Antiqua"),
+    ("centuryschoolbook", "Century Schoolbook"),
+    ("comicsans", "Comic Sans MS"),
+    ("trebuchet", "Trebuchet MS"),
+    ("consolas", "Consolas"),
+    ("liberationsans", "Liberation Sans"),
+    ("liberationserif", "Liberation Serif"),
+    ("liberationmono", "Liberation Mono"),
+    ("dejavusansmono", "DejaVu Sans Mono"),
+    ("dejavusans", "DejaVu Sans"),
+    ("dejavuserif", "DejaVu Serif"),
+    ("opensans", "Open Sans"),
+    ("roboto", "Roboto"),
+    ("lato", "Lato"),
+    ("cmr", "Cambria"),
+];
+
+/// Whether a PDF's font is one of the families Word is sure to know.
+pub(super) fn known_family(pdf_name: &str) -> bool {
+    let family = font_family(pdf_name);
+    KNOWN.iter().any(|(_, known)| *known == family)
+}
+
+/// Styles for a document that has no headings of its own: the usual font and size only.
+pub(super) fn plain_styles_xml(flow: &Flow) -> String {
+    let mut font = String::new();
+    escape(&font_family(&flow.body_font), &mut font);
+    let size = (flow.body_size * 2.0).round().max(2.0) as i32;
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}"/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style></w:styles>"#
+    )
+}
+
 pub fn font_family(pdf_name: &str) -> String {
     let name = match pdf_name.split_once('+') {
         Some((tag, rest)) if tag.len() == 6 && tag.chars().all(|c| c.is_ascii_uppercase()) => rest,
@@ -41,42 +89,11 @@ pub fn font_family(pdf_name: &str) -> String {
     };
     let base = name.split(['-', ',']).next().unwrap_or(name).trim();
     let lower = base.to_ascii_lowercase();
-    let known = [
-        ("timesnewroman", "Times New Roman"),
-        ("times", "Times New Roman"),
-        ("helvetica", "Arial"),
-        ("arial", "Arial"),
-        ("couriernew", "Courier New"),
-        ("courier", "Courier New"),
-        ("calibri", "Calibri"),
-        ("cambria", "Cambria"),
-        ("georgia", "Georgia"),
-        ("verdana", "Verdana"),
-        ("tahoma", "Tahoma"),
-        ("segoeui", "Segoe UI"),
-        ("garamond", "Garamond"),
-        ("palatino", "Palatino Linotype"),
-        ("bookantiqua", "Book Antiqua"),
-        ("centuryschoolbook", "Century Schoolbook"),
-        ("comicsans", "Comic Sans MS"),
-        ("trebuchet", "Trebuchet MS"),
-        ("consolas", "Consolas"),
-        ("liberationsans", "Liberation Sans"),
-        ("liberationserif", "Liberation Serif"),
-        ("liberationmono", "Liberation Mono"),
-        ("dejavusansmono", "DejaVu Sans Mono"),
-        ("dejavusans", "DejaVu Sans"),
-        ("dejavuserif", "DejaVu Serif"),
-        ("opensans", "Open Sans"),
-        ("roboto", "Roboto"),
-        ("lato", "Lato"),
-        ("cmr", "Cambria"),
-    ];
     let squashed: String = lower
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
-    if let Some((_, family)) = known.iter().find(|(key, _)| squashed.starts_with(key)) {
+    if let Some((_, family)) = KNOWN.iter().find(|(key, _)| squashed.starts_with(key)) {
         return (*family).to_owned();
     }
     // Unknown: tidy the PDF's own name ("MyriadPro" stays, "PSMT" and "MT" tails go).
@@ -92,7 +109,7 @@ pub fn font_family(pdf_name: &str) -> String {
     }
 }
 
-fn run_xml(run: &Run, flow: &Flow, heading: bool, out: &mut String) {
+pub(super) fn run_xml(run: &Run, flow: &Flow, heading: bool, out: &mut String) {
     if run.text.is_empty() {
         return;
     }
@@ -328,22 +345,21 @@ fn styles_xml(flow: &Flow) -> String {
 
 /// Writes the document as a .docx file.
 pub fn write<W: Write + Seek>(flow: &Flow, title: &str, out: W) -> io::Result<()> {
+    let pictures: Vec<&[u8]> = flow
+        .blocks
+        .iter()
+        .filter_map(|b| if let Block::Picture { picture, .. } = b { Some(picture.png.as_slice()) } else { None })
+        .collect();
+    write_package(&document_xml(flow), &styles_xml(flow), &pictures, title, out)
+}
+
+/// Puts the parts of a Word file together: the document itself, its styles and its
+/// pictures, which the document names rIdImage1, rIdImage2 and so on.
+pub(super) fn write_package<W: Write + Seek>(document: &str, styles: &str, pictures: &[&[u8]], title: &str, out: W) -> io::Result<()> {
     let mut zip = ZipWriter::new(out);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let err = |e: zip::result::ZipError| io::Error::other(e);
-    let pictures: Vec<&Picture> = flow
-        .blocks
-        .iter()
-        .filter_map(|b| {
-            if let Block::Picture { picture, .. } = b {
-                Some(picture)
-            } else {
-                None
-            }
-        })
-        .collect();
-
     let put = |zip: &mut ZipWriter<W>, name: &str, body: &str| -> io::Result<()> {
         zip.start_file(name, options).map_err(err)?;
         zip.write_all(body.as_bytes())
@@ -386,13 +402,13 @@ pub fn write<W: Write + Seek>(flow: &Flow, title: &str, out: W) -> io::Result<()
     }
     rels.push_str("</Relationships>");
     put(&mut zip, "word/_rels/document.xml.rels", &rels)?;
-    put(&mut zip, "word/styles.xml", &styles_xml(flow))?;
-    put(&mut zip, "word/document.xml", &document_xml(flow))?;
+    put(&mut zip, "word/styles.xml", styles)?;
+    put(&mut zip, "word/document.xml", document)?;
     for (i, picture) in pictures.iter().enumerate() {
         // PNG is compressed already.
         zip.start_file(format!("word/media/image{}.png", i + 1), stored)
             .map_err(err)?;
-        zip.write_all(&picture.png)?;
+        zip.write_all(picture)?;
     }
     zip.finish().map_err(err)?;
     Ok(())

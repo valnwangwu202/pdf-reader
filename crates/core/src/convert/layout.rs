@@ -680,7 +680,7 @@ fn heading_sizes(pages: &[Vec<Line>], body: f32) -> Vec<f32> {
 // ---- paragraphs -------------------------------------------------------------------
 
 /// Whether a line opens a list item, and how many characters its marker takes.
-fn list_marker(text: &str) -> Option<usize> {
+pub(super) fn list_marker(text: &str) -> Option<usize> {
     let mut chars = text.chars();
     let first = chars.next()?;
     let rest = &text[first.len_utf8()..];

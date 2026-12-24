@@ -278,6 +278,20 @@ describe("opening a document", () => {
     assert.ok(statSync(target).size > 1500, "a Word file was written");
     // A .docx is a zip: it starts with "PK".
     assert.equal(readFileSync(target).subarray(0, 2).toString(), "PK");
+    // Keeping the page layout writes the same words into boxes set on the page.
+    const exact = target.replace("basic.docx", "basic-exact.docx");
+    await app.runAsync(`await window.__exportWord(arguments[0], "exact")`, exact);
+    assert.ok(readFileSync(exact).includes("word/document.xml"));
+    assert.ok(statSync(exact).size > 1500);
+  });
+
+  it("asks how the Word document should be laid out", async () => {
+    await app.click(".word-button");
+    await app.waitFor(`return !!document.querySelector('.word-dialog')`, { what: "the Save as Word choice" });
+    assert.deepEqual(await app.run(`return [...document.querySelectorAll('.word-choice strong')].map((b) => b.textContent)`), ["Keep the page layout", "Flowing text"]);
+    await save(app, "word-choice");
+    await app.click(".word-cancel");
+    await app.waitFor(`return !document.querySelector('.word-dialog')`, { what: "the choice closed" });
   });
 
   it("folds the toolbar away and brings it back", async () => {

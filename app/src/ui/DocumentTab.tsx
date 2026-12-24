@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { groupOf, loadStyles, saveStyles } from "../annotations/palette";
 import { AnnotationStore } from "../annotations/store";
-import { describeError, isEngineError, type Backend, type DocInfo, type PageEdit, type Security } from "../backend";
+import { describeError, isEngineError, type Backend, type DocInfo, type PageEdit, type Security, type WordLayout } from "../backend";
 import { LockDialog } from "./LockDialog";
 import { savedPosition, savePosition } from "../lib/storage";
 import { PreviewCache } from "../viewer/previews";
@@ -303,6 +303,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
     }
   }, [backend, doc, redactBusy, store]);
 
+  const [wordAsk, setWordAsk] = useState(false);
   const [converting, setConverting] = useState(false);
   // ---- scanned documents ----------------------------------------------------------
 
@@ -350,7 +351,8 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
     }
   }, [backend, doc, reading, store]);
 
-  const saveAsWord = useCallback(async () => {
+  const saveAsWord = useCallback(async (layout: WordLayout) => {
+    setWordAsk(false);
     if (converting) return;
     const chosen = await saveDialog({ defaultPath: path.replace(/\.pdf$/i, "") + ".docx", filters: [{ name: "Word documents", extensions: ["docx"] }] });
     if (!chosen) return;
@@ -362,7 +364,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
       // A scan has no words to convert until they have been read off its pages.
       if (scanned && !(await readText())) return;
       callbacks.current.onNotice("Converting to Word...");
-      await backend.exportWord(doc, chosen);
+      await backend.exportWord(doc, chosen, layout);
       callbacks.current.onNotice("Saved as a Word document.");
     } catch (e) {
       callbacks.current.onNotice(`Could not convert: ${describeError(e)}`);
@@ -398,7 +400,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
       hooks.__annotations = store;
       (window as unknown as { __editPages?: typeof editPages }).__editPages = editPages;
       Object.assign(window, { __backend: backend, __doc: doc });
-      (window as unknown as { __exportWord?: (to: string) => Promise<void> }).__exportWord = (to) => backend.exportWord(doc, to);
+      (window as unknown as { __exportWord?: (to: string, layout?: WordLayout) => Promise<void> }).__exportWord = (to, layout) => backend.exportWord(doc, to, layout);
     } else {
       instance.suspend();
     }
@@ -565,7 +567,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
           setFindFocus((n) => n + 1);
         }}
         onPrint={openPrint}
-        onWord={() => void saveAsWord()}
+        onWord={() => setWordAsk(true)}
         onReadText={scanned ? () => void readText() : undefined}
         reading={reading}
         locked={locked}
@@ -632,6 +634,29 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
               </button>
               <button type="button" autoFocus className={saveAsk.problem ? "primary save-as" : "primary save-overwrite"} onClick={() => void save(!!saveAsk.problem)}>
                 {saveAsk.problem ? "Save as…" : "Overwrite the original"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {wordAsk && (
+        <div className="modal-backdrop">
+          <div className="modal word-dialog" role="dialog" aria-label="Save as Word" onKeyDown={(e) => e.key === "Escape" && setWordAsk(false)}>
+            <h2>Save as Word</h2>
+            <p>Choose how the Word document should be laid out.</p>
+            <div className="word-choices">
+              <button type="button" autoFocus className="word-choice word-exact" onClick={() => void saveAsWord("exact")}>
+                <strong>Keep the page layout</strong>
+                <span>Every page looks as it does here. Best for manuals, forms, tables and columns.</span>
+              </button>
+              <button type="button" className="word-choice word-flowing" onClick={() => void saveAsWord("flowing")}>
+                <strong>Flowing text</strong>
+                <span>One run of text, as if typed in Word. Best for letters and reports you will rewrite.</span>
+              </button>
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="word-cancel" onClick={() => setWordAsk(false)}>
+                Cancel
               </button>
             </div>
           </div>

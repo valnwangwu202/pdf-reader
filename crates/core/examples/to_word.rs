@@ -8,6 +8,12 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let pdfium = PathBuf::from(args.next().expect("pdfium dir"));
     let out = PathBuf::from(args.next().expect("output dir"));
+    // PDF_WORD_LAYOUT=flowing or exact picks the layout; otherwise the app's own choice.
+    let layout = match std::env::var("PDF_WORD_LAYOUT").as_deref() {
+        Ok("flowing") => convert::WordLayout::Flowing,
+        Ok("exact") => convert::WordLayout::Exact,
+        _ => convert::WordLayout::Auto,
+    };
     std::fs::create_dir_all(&out).unwrap();
     let engine = Engine::start(&pdfium).expect("PDFium should load");
     for file in args {
@@ -28,6 +34,7 @@ fn main() {
                     info.page_count,
                     &title,
                     &target,
+                    layout,
                     &CancelToken::new(),
                     |_| {},
                 );

@@ -187,6 +187,8 @@ enum Request {
         page: u32,
         reply: Reply<convert::PageInput>,
     },
+    Scratch { doc: DocId, reply: Reply<(DocId, PathBuf)> },
+    Backdrop { doc: DocId, page: u32, scale: f32, keep: Vec<String>, reply: Reply<(u32, u32, Vec<u8>)> },
     ExtractPages {
         doc: DocId,
         pages: Vec<u32>,
@@ -501,6 +503,20 @@ impl Engine {
     /// The font families installed on this computer that text can be set in.
     pub fn font_families() -> Vec<String> {
         fonts::families()
+    }
+
+    /// Opens a throwaway copy of a document as it stands now, unsaved changes included.
+    /// The caller closes it and deletes the file. Used where pages must be changed in
+    /// order to be looked at, without touching the document a person has open.
+    pub fn scratch_copy(&self, doc: DocId) -> Result<(DocId, PathBuf)> {
+        self.call(Priority::Background, |reply| Request::Scratch { doc, reply })
+    }
+
+    /// A picture of everything on a page that is not upright text: width, height and
+    /// RGBA pixels at `scale` pixels to the point. Text in the fonts named in `keep`
+    /// stays in the picture. Changes the page, so only for a document from `scratch_copy`.
+    pub fn page_backdrop(&self, doc: DocId, page: u32, scale: f32, keep: Vec<String>) -> Result<(u32, u32, Vec<u8>)> {
+        self.call(Priority::Background, |reply| Request::Backdrop { doc, page, scale, keep, reply })
     }
 
     /// Everything on a page that goes into a Word document: each character with its
@@ -1483,6 +1499,12 @@ impl<'a> Worker<'a> {
             Request::PageContent { doc, page, reply } => {
                 let _ = reply.send(self.page_content(doc, page));
             }
+            Request::Scratch { doc, reply } => {
+                let _ = reply.send(self.scratch_copy(doc));
+            }
+            Request::Backdrop { doc, page, scale, keep, reply } => {
+                let _ = reply.send(self.page_backdrop(doc, page, scale, &keep));
+            }
             Request::EditPages { doc, edit, reply } => {
                 let _ = reply.send(self.edit_pages(doc, edit));
             }
@@ -2165,6 +2187,39 @@ impl<'a> Worker<'a> {
         Ok(TextEditResult { lines, substituted })
     }
 
+    fn scratch_copy(&mut self, id: DocId) -> Result<(DocId, PathBuf)> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let doc = self.docs.get(&id).ok_or(Error::UnknownDocument)?;
+        let dir = std::env::temp_dir().join("pdf-reader-working");
+        std::fs::create_dir_all(&dir).map_err(|e| Error::Io(e.to_string()))?;
+        let file = dir.join(format!("{}-copy-{}.pdf", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let password = doc.password.clone();
+        let written = std::fs::File::create(&file)
+            .map_err(|e| Error::Io(e.to_string()))
+            .and_then(|out| doc.document.save_with(out, false).map(drop).map_err(|()| Error::Io("could not write a working copy".into())));
+        let opened = written.and_then(|()| self.open(&file, password.as_deref()));
+        match opened {
+            Ok(info) => Ok((info.id, file)),
+            Err(e) => {
+                let _ = std::fs::remove_file(&file);
+                Err(e)
+            }
+        }
+    }
+
+    fn page_backdrop(&mut self, id: DocId, page: u32, scale: f32, keep: &[String]) -> Result<(u32, u32, Vec<u8>)> {
+        if !(scale.is_finite() && scale > 0.0 && scale <= 8.0) {
+            return Err(Error::BadRequest(format!("scale {scale}")));
+        }
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        doc.page(page)?;
+        let loaded = doc.pages.front().unwrap();
+        let (w, h) = ((loaded.geometry.view_w * scale).round().max(1.0) as i32, (loaded.geometry.view_h * scale).round().max(1.0) as i32);
+        loaded.page.hide_upright_text(keep);
+        let rgba = loaded.page.render_content(w, h, scale).ok_or_else(|| Error::Engine("could not draw the page".into()))?;
+        Ok((w as u32, h as u32, rgba))
+    }
+
     fn page_content(&mut self, id: DocId, page: u32) -> Result<convert::PageInput> {
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
         doc.page(page)?;
@@ -2205,6 +2260,8 @@ impl<'a> Worker<'a> {
                         '\u{F0FC}' => '✓',
                         '\u{F0D8}' => '➢',
                         '\u{F0E0}' => '→',
+                        // PDFium's mark for the hyphen of a word split at the end of a line.
+                        '\u{2}' => '-',
                         other => other,
                     },
                     x: r.x,
@@ -2259,6 +2316,7 @@ impl<'a> Worker<'a> {
             glyphs,
             images,
             rules,
+            scan: read_scan,
         })
     }
 

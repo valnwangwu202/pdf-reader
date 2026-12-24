@@ -262,6 +262,10 @@ export interface Redacted {
   asPicture: boolean;
 }
 
+/** How a Word file is laid out: every page as it was ("exact"), one run of text
+ * ("flowing"), or whichever suits the document ("auto"). */
+export type WordLayout = "auto" | "flowing" | "exact";
+
 export interface Backend {
   takePendingFiles(): Promise<string[]>;
   /** Opens another window of the app, showing `path` if given. */
@@ -299,7 +303,7 @@ export interface Backend {
   /** Saves the document; with `security`, its password is set, changed or removed on the way. */
   saveDocument(doc: number, path?: string, security?: Security): Promise<DocInfo>;
   /** Writes the document as an editable Word file (.docx). */
-  exportWord(doc: DocInfo, path: string): Promise<void>;
+  exportWord(doc: DocInfo, path: string, layout?: WordLayout): Promise<void>;
   /** Whether the document seems to be a scan with no text of its own. */
   looksScanned(doc: number): Promise<boolean>;
   /** Reads the words off scanned pages so they can be searched and copied. */
@@ -356,7 +360,7 @@ export const backend: Backend = {
     channel.onmessage = onProgress;
     return invoke("read_scans", { doc: doc.id, pageCount: doc.pageCount, onProgress: channel });
   },
-  exportWord: (doc, path) => invoke("export_word", { doc: doc.id, pageCount: doc.pageCount, title: doc.title ?? "", path }),
+  exportWord: (doc, path, layout) => invoke("export_word", { doc: doc.id, pageCount: doc.pageCount, title: doc.title ?? "", path, layout: layout ?? "auto" }),
   formFields: (doc, page) => invoke("form_fields", { doc, page }),
   textLines: (doc, page) => invoke("text_lines", { doc, page }),
   editText: (doc, page, edit) => invoke("edit_text", { doc, page, edit }),

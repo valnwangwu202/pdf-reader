@@ -1226,6 +1226,64 @@ impl<'a> Page<'a> {
             .collect()
     }
 
+    /// Stops the page's upright text from being drawn, so a render shows only what is
+    /// not text: pictures, drawings, rules and shading. Text set at an angle is left,
+    /// since it is not carried over as words, and so is text in the fonts named in
+    /// `keep` (names without a subset tag). Only for a throwaway copy of a document:
+    /// the page is left changed.
+    pub fn hide_upright_text(&self, keep: &[String]) {
+        const PAGEOBJ_TEXT: c_int = 1;
+        const PAGEOBJ_FORM: c_int = 5;
+        const RENDER_INVISIBLE: i32 = 3;
+        fn upright(lib: &dyn PdfiumLibraryBindings, object: FPDF_PAGEOBJECT) -> bool {
+            let mut m = FS_MATRIX { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+            if unsafe { lib.FPDFPageObj_GetMatrix(object, &mut m) } == 0 {
+                return true;
+            }
+            m.b.atan2(m.a).abs() < 0.1
+        }
+        fn kept(lib: &dyn PdfiumLibraryBindings, object: FPDF_PAGEOBJECT, keep: &[String]) -> bool {
+            if keep.is_empty() {
+                return false;
+            }
+            let font = unsafe { lib.FPDFTextObj_GetFont(object) };
+            if font.is_null() {
+                return false;
+            }
+            let mut name = [0u8; 256];
+            let len = unsafe { lib.FPDFFont_GetBaseFontName(font, name.as_mut_ptr().cast(), name.len()) };
+            let name = String::from_utf8_lossy(&name[..len.min(name.len())]);
+            let name = crate::convert::exact::plain_font_name(name.trim_end_matches('\0'));
+            keep.iter().any(|k| k == name)
+        }
+        fn walk(lib: &dyn PdfiumLibraryBindings, object: FPDF_PAGEOBJECT, keep: &[String], depth: u32) {
+            if object.is_null() || depth > 8 {
+                return;
+            }
+            match unsafe { lib.FPDFPageObj_GetType(object) } {
+                PAGEOBJ_TEXT => {
+                    if upright(lib, object) && !kept(lib, object, keep) {
+                        unsafe { lib.FPDFTextObj_SetTextRenderMode(object, RENDER_INVISIBLE as _) };
+                    }
+                }
+                PAGEOBJ_FORM => {
+                    if upright(lib, object) {
+                        let count = unsafe { lib.FPDFFormObj_CountObjects(object) }.max(0);
+                        for i in 0..count {
+                            walk(lib, unsafe { lib.FPDFFormObj_GetObject(object, i as _) }, keep, depth + 1);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let lib = self.lib;
+        let count = unsafe { lib.FPDFPage_CountObjects(self.handle) }.max(0);
+        for i in 0..count {
+            walk(lib, unsafe { lib.FPDFPage_GetObject(self.handle, i) }, keep, 0);
+        }
+    }
+
     /// Makes a text object draw with no ink, as the words read off a scan are kept.
     pub fn set_invisible(&self, object: usize) {
         const RENDER_INVISIBLE: i32 = 3;

@@ -5,6 +5,7 @@
 //! result as a .docx file. Neither part touches PDFium, so both are tested on their own.
 
 pub mod docx;
+pub mod exact;
 pub mod layout;
 
 /// One character from the page, in view space (points, origin at the top-left corner).
@@ -37,6 +38,9 @@ pub struct PageInput {
     pub images: Vec<Picture>,
     /// Straight ruled lines (table borders mostly), each as the thin box it covers.
     pub rules: Vec<crate::Rect>,
+    /// A scanned page whose words have been read: a picture with the words set
+    /// invisibly over it.
+    pub scan: bool,
 }
 
 /// A picture on a page, already encoded as PNG.
@@ -189,32 +193,92 @@ pub fn readable(pages: &[PageInput]) -> bool {
     total == 0 || junk * 4 < total
 }
 
+/// How a Word file is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WordLayout {
+    /// Whichever of the two suits the document.
+    #[default]
+    Auto,
+    /// One run of text from start to finish, as if typed in Word: best for letters and reports.
+    Flowing,
+    /// Every page as it was: text in boxes where it stood, drawings behind. Best for
+    /// manuals, forms and anything set in columns.
+    Exact,
+}
+
+/// Pixels to the point for the pictures behind the text of an exact page (150 to the inch).
+const BACKDROP_SCALE: f32 = 150.0 / 72.0;
+
 /// Converts an open document to a Word file at `path`. `progress` is told how many
-/// pages have been read; conversion stops early if `cancel` is set.
+/// pages are done; conversion stops early if `cancel` is set.
 pub fn export_docx(
     engine: &crate::Engine,
     doc: crate::DocId,
     page_count: u32,
     title: &str,
     path: &std::path::Path,
+    layout: WordLayout,
     cancel: &crate::CancelToken,
     mut progress: impl FnMut(u32),
 ) -> crate::Result<()> {
     use crate::Error;
+    let stopped = || if cancel.is_cancelled() { Err(Error::Cancelled) } else { Ok(()) };
     let mut pages = Vec::with_capacity(page_count as usize);
     for page in 0..page_count {
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
+        stopped()?;
         pages.push(engine.page_content(doc, page)?);
-        progress(page + 1);
+        if layout == WordLayout::Flowing {
+            progress(page + 1);
+        }
     }
     if !readable(&pages) {
         return Err(Error::BadRequest(
             "the text in this PDF is stored in a way that cannot be read back as letters, so it cannot be converted yet".into(),
         ));
     }
-    let flow = layout::analyse(&pages);
+    enum Made {
+        Flow(Flow),
+        Exact(Vec<exact::ExactPage>),
+    }
+    let exact = match layout {
+        WordLayout::Auto => exact::suits(&pages),
+        WordLayout::Flowing => false,
+        WordLayout::Exact => true,
+    };
+    let made = if exact {
+        // The pages are drawn without their words on a copy, so the open document is
+        // never changed.
+        let skip = exact::picture_fonts(&pages);
+        let (copy, file) = engine.scratch_copy(doc)?;
+        let drawn = (|| {
+            let mut out = Vec::with_capacity(pages.len());
+            for (index, page) in pages.iter().enumerate() {
+                stopped()?;
+                let boxes = exact::boxes_of(page, &skip);
+                let (w, h, mut rgba) = engine.page_backdrop(copy, index as u32, BACKDROP_SCALE, skip.clone())?;
+                if page.scan {
+                    exact::blank_text(w, &mut rgba, BACKDROP_SCALE, &boxes);
+                }
+                let pictures = exact::backdrops(w, h, &rgba, BACKDROP_SCALE);
+                out.push(exact::ExactPage { width: page.width, height: page.height, boxes, pictures });
+                progress(index as u32 + 1);
+            }
+            Ok(out)
+        })();
+        let _ = engine.close(copy);
+        let _ = std::fs::remove_file(&file);
+        Made::Exact(drawn?)
+    } else {
+        if layout != WordLayout::Flowing {
+            for page in 0..page_count {
+                stopped()?;
+                progress(page + 1);
+            }
+        }
+        Made::Flow(layout::analyse(&pages))
+    };
+    drop(pages);
     let io = |e: std::io::Error| Error::Io(format!("{}: {e}", path.display()));
     let name = path
         .file_name()
@@ -227,7 +291,11 @@ pub fn export_docx(
     ));
     let written = std::fs::File::create(&temp).map_err(io).and_then(|file| {
         let mut out = std::io::BufWriter::new(file);
-        docx::write(&flow, title, &mut out).map_err(io)?;
+        match &made {
+            Made::Flow(flow) => docx::write(flow, title, &mut out),
+            Made::Exact(pages) => exact::write(pages, title, &mut out),
+        }
+        .map_err(io)?;
         std::io::Write::flush(&mut out).map_err(io)
     });
     if let Err(e) = written.and_then(|()| std::fs::rename(&temp, path).map_err(io)) {
