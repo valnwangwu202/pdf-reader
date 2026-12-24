@@ -70,6 +70,7 @@ pub fn run() {
             commands::edit_text,
             commands::add_text,
             commands::undo_text,
+            commands::redact,
             commands::font_families,
             commands::set_form_field,
             commands::extract_pages,

@@ -247,6 +247,15 @@ export interface TextEditResult {
 
 export type FieldChange = { type: "text"; value: string } | { type: "checked"; value: boolean } | { type: "select"; value: number[] };
 
+/** What blacking out took away from a page. */
+export interface Redacted {
+  characters: number;
+  pictures: number;
+  annotations: number;
+  /** The page had to be turned into a picture; its words are no longer text. */
+  asPicture: boolean;
+}
+
 export interface Backend {
   takePendingFiles(): Promise<string[]>;
   openDocument(path: string, password?: string): Promise<DocInfo>;
@@ -286,6 +295,8 @@ export interface Backend {
   editText(doc: number, page: number, edit: TextEdit): Promise<TextEditResult>;
   addText(doc: number, page: number, text: NewText): Promise<TextEditResult>;
   fontFamilies(): Promise<string[]>;
+  /** Blacks out areas of a page for good. This cannot be taken back. */
+  redact(doc: number, page: number, areas: Rect[]): Promise<Redacted>;
   /** Takes back the latest text edit (or makes it again); null when there is none. */
   undoText(doc: number, redo: boolean): Promise<{ page: number; lines: TextLine[] } | null>;
   /** Fills in one control; returns the page's controls as they are afterwards. */
@@ -334,6 +345,7 @@ export const backend: Backend = {
   editText: (doc, page, edit) => invoke("edit_text", { doc, page, edit }),
   addText: (doc, page, text) => invoke("add_text", { doc, page, text }),
   fontFamilies: () => invoke("font_families"),
+  redact: (doc, page, areas) => invoke("redact", { doc, page, areas }),
   undoText: (doc, redo) => invoke("undo_text", { doc, redo }),
   setFormField: (doc, page, index, change) => invoke("set_form_field", { doc, page, index, change }),
   editPages: (doc, edit) => invoke("edit_pages", { doc, edit }),

@@ -49,6 +49,8 @@ export interface ViewerCallbacks {
   onAnnotationSelect?(id: string | null, anchor: HTMLElement | null): void;
   /** The viewer switched tool by itself, e.g. back to selecting after placing a note. */
   onToolChange?(tool: Tool): void;
+  /** The number of areas marked for blacking out changed. */
+  onRedactMarks?(count: number): void;
   /** Something worth telling the person, such as a font that was swapped. */
   onNotice?(message: string): void;
   onError?(error: unknown): void;
@@ -56,7 +58,7 @@ export interface ViewerCallbacks {
 
 export type MarkupTool = "highlight" | "underline" | "strikeout" | "squiggly";
 export type DrawTool = "pen" | "line" | "arrow" | "rectangle" | "ellipse";
-export type Tool = "select" | MarkupTool | DrawTool | "note" | "text" | "sign" | "edit";
+export type Tool = "select" | MarkupTool | DrawTool | "note" | "text" | "sign" | "edit" | "redact";
 
 export interface ToolStyle {
   /** "#rrggbb" */
@@ -104,6 +106,7 @@ const middleOf = (a: { x: number; y: number }, b: { x: number; y: number }) => (
 
 type Gesture =
   | { type: "draw"; tool: DrawTool; page: number; points: number[] }
+  | { type: "redact"; page: number; points: number[] }
   | { type: "move"; page: number; annotation: Annotation; fromX: number; fromY: number; dx: number; dy: number; moved: boolean };
 
 export interface ViewerOptions {
@@ -155,6 +158,8 @@ interface PageView {
   fields: HTMLDivElement;
   /** Outlines of the page's own text while "Edit PDF" is on. */
   edit: HTMLDivElement;
+  /** The areas marked for blacking out. */
+  redact: HTMLDivElement;
 }
 
 /** How many tile renders may be waiting on the engine at once. */
@@ -409,6 +414,7 @@ export class Viewer {
     this.root.classList.toggle("drawing", DRAW_TOOLS.includes(tool) || tool === "note" || tool === "sign");
     this.root.classList.toggle("typing", tool === "text");
     this.root.classList.toggle("editing", tool === "edit");
+    this.root.classList.toggle("redacting", tool === "redact");
     if (tool !== "edit") this.closeLineEditor(true);
     for (const view of this.pages.values()) {
       if (tool === "edit") this.loadEditLines(view);
@@ -464,6 +470,54 @@ export class Viewer {
     for (const view of this.pages.values()) this.drawMarks(view);
     this.placeAnchor();
     this.callbacks.onAnnotationSelect?.(next, next ? this.popupAnchor : null);
+  }
+
+  /** The areas marked for blacking out, page by page. */
+  redactMarks(): { page: number; areas: Rect[] }[] {
+    return [...this.marked.entries()].filter(([, areas]) => areas.length > 0).map(([page, areas]) => ({ page, areas: [...areas] }));
+  }
+
+  /** Takes all the marks for blacking out off the pages. */
+  clearRedactMarks(): void {
+    this.marked.clear();
+    for (const view of this.pages.values()) this.drawRedactMarks(view);
+    this.callbacks.onRedactMarks?.(0);
+  }
+
+  private redactCount(): number {
+    let count = 0;
+    for (const areas of this.marked.values()) count += areas.length;
+    return count;
+  }
+
+  private drawRedactMarks(view: PageView): void {
+    const size = this.doc.pages[view.index]!;
+    const place = (el: HTMLElement, r: Rect) => {
+      el.style.left = `${(r.x / size.w) * 100}%`;
+      el.style.top = `${(r.y / size.h) * 100}%`;
+      el.style.width = `${(r.w / size.w) * 100}%`;
+      el.style.height = `${(r.h / size.h) * 100}%`;
+    };
+    const marks = (this.marked.get(view.index) ?? []).map((area, at) => {
+      const el = document.createElement("div");
+      el.className = "redact-mark";
+      place(el, area);
+      const remove = document.createElement("button");
+      remove.className = "redact-remove";
+      remove.title = "Take this mark away";
+      remove.textContent = "\u00d7";
+      remove.dataset.mark = String(at);
+      el.appendChild(remove);
+      return el;
+    });
+    const g = this.gesture;
+    if (g?.type === "redact" && g.page === view.index && g.points.length === 4) {
+      const el = document.createElement("div");
+      el.className = "redact-mark drafting";
+      place(el, rectOfCorners(g.points));
+      marks.push(el);
+    }
+    view.redact.replaceChildren(...marks);
   }
 
   /** Forgets what was read from the pages: their words have changed (a scan was read). */
@@ -676,9 +730,11 @@ export class Viewer {
     fields.className = "page-fields";
     const edit = document.createElement("div");
     edit.className = "page-edit";
-    el.append(preview, overlay, marks, links, fields, edit);
+    const redact = document.createElement("div");
+    redact.className = "page-redact";
+    el.append(preview, overlay, marks, links, fields, edit, redact);
 
-    const view: PageView = { index, el, preview, layer: null, stale: null, overlay, marks, pending: [], links, linksLoaded: false, fields, edit };
+    const view: PageView = { index, el, preview, layer: null, stale: null, overlay, marks, pending: [], links, linksLoaded: false, fields, edit, redact };
     this.pages.set(index, view);
     this.placePage(view);
     this.content.appendChild(el);
@@ -706,6 +762,7 @@ export class Viewer {
         .catch(() => undefined);
     }
     if (this.tool === "edit") this.loadEditLines(view);
+    this.drawRedactMarks(view);
     if (this.store) {
       void this.store
         .load(index)
@@ -1451,6 +1508,8 @@ export class Viewer {
   // ---- editing the page's own text ----------------------------------------------
 
   private editLines = new Map<number, TextLine[]>();
+  /** Areas marked for blacking out and not yet applied, by page, in points. */
+  private marked = new Map<number, Rect[]>();
   private editWork: Promise<void> = Promise.resolve();
   private fontList: Promise<string[]> | null = null;
   private lineEditor: {
@@ -1827,6 +1886,24 @@ export class Viewer {
     const onPage = where.x >= 0 && where.y >= 0 && where.x <= size.w && where.y <= size.h;
     this.pressedId = null;
 
+    if (this.tool === "redact") {
+      event.preventDefault();
+      const remove = (event.target as Element).closest?.<HTMLElement>(".redact-remove");
+      if (remove) {
+        const page = Number(remove.closest<HTMLElement>(".page")?.dataset.page);
+        const areas = this.marked.get(page);
+        if (areas) areas.splice(Number(remove.dataset.mark), 1);
+        const view = this.pages.get(page);
+        if (view) this.drawRedactMarks(view);
+        this.callbacks.onRedactMarks?.(this.redactCount());
+        return true;
+      }
+      if (!onPage) return true;
+      this.clearSelection();
+      this.gesture = { type: "redact", page: where.page, points: [where.x, where.y] };
+      this.capture(event.pointerId);
+      return true;
+    }
     if (this.tool === "edit") {
       event.preventDefault();
       const busy = this.lineEditor !== null;
@@ -1903,6 +1980,13 @@ export class Viewer {
     const g = this.gesture;
     if (!g) return;
     const at = this.locateOn(g.page, event.clientX, event.clientY);
+    if (g.type === "redact") {
+      const size = this.doc.pages[g.page]!;
+      g.points = [g.points[0]!, g.points[1]!, Math.min(Math.max(at.x, 0), size.w), Math.min(Math.max(at.y, 0), size.h)];
+      const view = this.pages.get(g.page);
+      if (view) this.drawRedactMarks(view);
+      return;
+    }
     if (g.type === "draw") {
       if (g.tool === "pen") {
         const n = g.points.length;
@@ -1932,6 +2016,19 @@ export class Viewer {
       if (view) this.clearPending(view);
       this.callbacks.onError?.(e);
     };
+
+    if (g.type === "redact") {
+      const area = g.points.length === 4 ? rectOfCorners(g.points) : null;
+      // A drag too small to see is a slip of the hand, not a mark.
+      if (!cancelled && area && area.w >= 3 && area.h >= 3) {
+        const areas = this.marked.get(g.page) ?? [];
+        areas.push(area);
+        this.marked.set(g.page, areas);
+        this.callbacks.onRedactMarks?.(this.redactCount());
+      }
+      if (view) this.drawRedactMarks(view);
+      return;
+    }
 
     if (g.type === "move") {
       if (cancelled || !g.moved) {
@@ -2051,7 +2148,7 @@ export class Viewer {
         const draft = g.tool === "pen" ? { ...this.blankDraft("ink"), strokes: [g.points.length >= 4 ? g.points : [...g.points, ...g.points]] } : this.draftFromDrawing(g);
         const shape = draft && this.shapeFor(draft);
         if (shape) nodes.push(shape);
-      } else if (g.moved) {
+      } else if (g.type === "move" && g.moved) {
         const r = g.annotation.bounds;
         outline({ ...r, x: r.x + g.dx, y: r.y + g.dy }, 2 * px);
       }
@@ -2151,4 +2248,10 @@ function samePoint(a: TextPoint, b: TextPoint): boolean {
 
 function ordered(a: TextPoint, b: TextPoint): [TextPoint, TextPoint] {
   return comparePoints(a, b) <= 0 ? [a, b] : [b, a];
+}
+
+/** The rectangle between two opposite corners, given as [x1, y1, x2, y2]. */
+function rectOfCorners(points: number[]): Rect {
+  const [x1, y1, x2, y2] = points as [number, number, number, number];
+  return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
 }

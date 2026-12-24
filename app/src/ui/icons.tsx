@@ -191,6 +191,12 @@ export const IconReadText = () => (
     <path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M8 10h8M8 14h5" />
   </Icon>
 );
+export const IconBlackOut = () => (
+  <Icon>
+    <path d="M4 6h16M4 18h9" />
+    <path d="M4 10h16v4H4z" fill="currentColor" />
+  </Icon>
+);
 export const IconEdit = () => (
   <Icon>
     <path d="M4 20h4L19 9l-4-4L4 16zM13.500 6.500l4 4" />

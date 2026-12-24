@@ -223,6 +223,20 @@ export class AnnotationStore {
     this.record({ type: "outside", undo, redo, untilSave });
   }
 
+  /**
+   * Forgets the changes that could only be taken back until the next save, without a
+   * save: something was done to the document that they cannot be undone across.
+   */
+  forgetUntilSave(): void {
+    this.undoStack = this.undoStack.filter((c) => !(c.type === "outside" && c.untilSave));
+    this.redoStack = this.redoStack.filter((c) => !(c.type === "outside" && c.untilSave));
+    this.edits = this.undoStack.length;
+    // Whatever was saved before, the document now differs from it.
+    this.savedAt = -1;
+    this.otherChanges = true;
+    this.bump();
+  }
+
   markSaved(): void {
     // Some changes cannot be taken back once the file has been written.
     this.undoStack = this.undoStack.filter((c) => !(c.type === "outside" && c.untilSave));

@@ -1284,6 +1284,99 @@ textarea.field {
   background: none;
 }
 
+.page-redact {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* An area marked for blacking out: dark but see-through, so what will go can still be checked. */
+.redact-mark {
+  position: absolute;
+  box-sizing: border-box;
+  background: rgba(0, 0, 0, 0.45);
+  outline: 1.5px solid #111;
+}
+
+.redact-mark.drafting {
+  background: rgba(0, 0, 0, 0.25);
+  outline-style: dashed;
+}
+
+.redact-remove {
+  display: none;
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid #111;
+  border-radius: 50%;
+  background: #fff;
+  color: #111;
+  font-size: 14px;
+  line-height: 16px;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.viewer.redacting .redact-remove {
+  display: block;
+}
+
+.viewer.redacting,
+.viewer.redacting.over-text {
+  cursor: crosshair;
+}
+
+.viewer.redacting .page-links,
+.viewer.redacting .field {
+  pointer-events: none;
+}
+
+/* The strip that counts the marked areas and asks before blacking them out. */
+.redact-bar {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(720px, 92%);
+  padding: 8px 10px 8px 14px;
+  border-radius: 10px;
+  background: #2b2b30;
+  color: #fff;
+  font-size: 13px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
+}
+
+.redact-bar button {
+  flex: none;
+  padding: 5px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.redact-bar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.redact-bar button.danger {
+  border-color: #fff;
+  background: #fff;
+  color: #111;
+  font-weight: 600;
+}
+
 .viewer.editing,
 .viewer.editing.over-text {
   cursor: text;
@@ -1374,12 +1467,15 @@ textarea.field {
 
 @media print {
   .page-edit,
+  .page-redact,
+  .redact-bar,
   .line-editor {
     display: none;
   }
 }
 
 .tool.edit-button,
+.tool.redact-button,
 .tool.read-button {
   display: flex;
   align-items: center;
@@ -1388,4 +1484,15 @@ textarea.field {
   padding: 0 10px;
   font-size: 12.5px;
   white-space: nowrap;
+}
+
+/* On a narrow window the Black out button keeps its picture and drops its words,
+   so the buttons after it stay in reach. */
+@media (max-width: 1320px) {
+  .tool.redact-button span {
+    display: none;
+  }
+  .tool.redact-button {
+    padding: 0 8px;
+  }
 }

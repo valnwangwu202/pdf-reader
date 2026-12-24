@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use pdf_core::{
     Annotation, AnnotationDraft, CancelToken, DocId, DocInfo, Error, FieldChange, FormField,
-    LinkInfo, NewText, OutlineItem, PageEdit, PageText, Priority, SearchHit, SearchOptions,
-    TextEdit, TextEditResult, TextLine, TextUndone, TileRequest,
+    LinkInfo, NewText, OutlineItem, PageEdit, PageText, Priority, Rect, Redacted, SearchHit,
+    SearchOptions, TextEdit, TextEditResult, TextLine, TextUndone, TileRequest,
 };
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
@@ -197,9 +197,26 @@ pub async fn save_document(
 
 /// Converts the document to a Word file at `path`.
 #[tauri::command]
-pub async fn export_word(state: State<'_, AppState>, doc: DocId, page_count: u32, title: String, path: String) -> CmdResult<()> {
+pub async fn export_word(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page_count: u32,
+    title: String,
+    path: String,
+) -> CmdResult<()> {
     let engine = state.engine.clone();
-    blocking(move || pdf_core::convert::export_docx(&engine, doc, page_count, &title, std::path::Path::new(&path), &CancelToken::new(), |_| {})).await
+    blocking(move || {
+        pdf_core::convert::export_docx(
+            &engine,
+            doc,
+            page_count,
+            &title,
+            std::path::Path::new(&path),
+            &CancelToken::new(),
+            |_| {},
+        )
+    })
+    .await
 }
 
 /// Whether the document seems to be a scan with no text of its own.
@@ -212,7 +229,12 @@ pub async fn looks_scanned(state: State<'_, AppState>, doc: DocId) -> CmdResult<
 /// Reads the words off every scanned page and sets them invisibly on it, so the
 /// document can be searched, copied from and converted. Reports each page as it is done.
 #[tauri::command]
-pub async fn read_scans(state: State<'_, AppState>, doc: DocId, page_count: u32, on_progress: Channel<u32>) -> CmdResult<pdf_core::ocr::Summary> {
+pub async fn read_scans(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page_count: u32,
+    on_progress: Channel<u32>,
+) -> CmdResult<pdf_core::ocr::Summary> {
     let engine = state.engine.clone();
     blocking(move || {
         pdf_core::ocr::run(&engine, doc, page_count, &CancelToken::new(), |done| {
@@ -248,30 +270,67 @@ pub async fn set_form_field(
 
 /// The page's own text, in the stretches offered for editing.
 #[tauri::command]
-pub async fn text_lines(state: State<'_, AppState>, doc: DocId, page: u32) -> CmdResult<Vec<TextLine>> {
+pub async fn text_lines(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+) -> CmdResult<Vec<TextLine>> {
     let engine = state.engine.clone();
     blocking(move || engine.text_lines(doc, page)).await
 }
 
 /// Changes or deletes a stretch of the page's own text.
 #[tauri::command]
-pub async fn edit_text(state: State<'_, AppState>, doc: DocId, page: u32, edit: TextEdit) -> CmdResult<TextEditResult> {
+pub async fn edit_text(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+    edit: TextEdit,
+) -> CmdResult<TextEditResult> {
     let engine = state.engine.clone();
     blocking(move || engine.edit_text(doc, page, edit)).await
 }
 
 /// Sets new words on the page.
 #[tauri::command]
-pub async fn add_text(state: State<'_, AppState>, doc: DocId, page: u32, text: NewText) -> CmdResult<TextEditResult> {
+pub async fn add_text(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+    text: NewText,
+) -> CmdResult<TextEditResult> {
     let engine = state.engine.clone();
     blocking(move || engine.add_text(doc, page, text)).await
 }
 
+/// Blacks out areas of a page for good: what is under them leaves the document.
+#[tauri::command]
+pub async fn redact(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+    areas: Vec<Rect>,
+) -> CmdResult<Redacted> {
+    let engine = state.engine.clone();
+    blocking(move || engine.redact(doc, page, areas)).await
+}
+
 /// Takes back the latest text edit, or with `redo` makes it again.
 #[tauri::command]
-pub async fn undo_text(state: State<'_, AppState>, doc: DocId, redo: bool) -> CmdResult<Option<TextUndone>> {
+pub async fn undo_text(
+    state: State<'_, AppState>,
+    doc: DocId,
+    redo: bool,
+) -> CmdResult<Option<TextUndone>> {
     let engine = state.engine.clone();
-    blocking(move || if redo { engine.redo_text(doc) } else { engine.undo_text(doc) }).await
+    blocking(move || {
+        if redo {
+            engine.redo_text(doc)
+        } else {
+            engine.undo_text(doc)
+        }
+    })
+    .await
 }
 
 /// The font families on this computer that text can be set in.

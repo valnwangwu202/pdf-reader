@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { FitMode } from "../lib/layout";
 import {
   IconDown,
+  IconBlackOut,
   IconEdit,
   IconMinus,
   IconPlus,
@@ -18,6 +19,8 @@ interface Props {
   editing: boolean;
   /** Turn "Edit PDF" on or off. */
   onEdit(): void;
+  redacting: boolean;
+  onRedact(): void;
   /** Set for a scanned document: reads its words so they can be searched and copied. */
   onReadText?: () => void;
   /** Progress while reading, such as "3 of 12"; null when idle. */
@@ -153,6 +156,15 @@ export function Toolbar(props: Props) {
       >
         <IconEdit />
         <span>Edit PDF</span>
+      </button>
+      <button
+        className={props.redacting ? "tool redact-button active" : "tool redact-button"}
+        onClick={props.onRedact}
+        aria-pressed={props.redacting}
+        title="Black out words or pictures so they are removed from the PDF for good"
+      >
+        <IconBlackOut />
+        <span>Black out</span>
       </button>
       <div className="tool-spacer" />
       {props.onReadText && (

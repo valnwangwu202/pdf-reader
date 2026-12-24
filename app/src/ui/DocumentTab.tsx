@@ -78,6 +78,10 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
         onOpenUrl: (url) => callbacks.current.onOpenUrl(url),
         onAnnotationSelect: (id, anchor) => setPicked(id && anchor ? { id, anchor } : null),
         onToolChange: setToolState,
+        onRedactMarks: (count) => {
+          setRedactCount(count);
+          setRedactAsking(false);
+        },
         onNotice: (message) => callbacks.current.onNotice(message),
         onError: fail,
       },
@@ -209,6 +213,61 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
     },
     [backend, doc, path, store],
   );
+
+  // ---- blacking out ---------------------------------------------------------------
+
+  const [redactCount, setRedactCount] = useState(0);
+  const [redactAsking, setRedactAsking] = useState(false);
+  const [redactBusy, setRedactBusy] = useState(false);
+  useEffect(() => {
+    setRedactCount(0);
+    setRedactAsking(false);
+  }, [doc]);
+
+  /** Blacks out every marked area for good. */
+  const blackOut = useCallback(async () => {
+    const instance = viewer.current;
+    if (!instance || redactBusy) return;
+    const marked = instance.redactMarks();
+    if (marked.length === 0) return;
+    setRedactBusy(true);
+    let done = 0;
+    let pictures = 0;
+    try {
+      await instance.flushForms();
+      await store.settled();
+      for (const { page, areas } of marked) {
+        const result = await backend.redact(doc.id, page, areas);
+        done += areas.length;
+        if (result.asPicture) pictures++;
+        instance.refreshPage(page);
+      }
+      instance.clearRedactMarks();
+      instance.setTool("select");
+      setToolState("select");
+      const parts = [done === 1 ? "Blacked out 1 area." : `Blacked out ${done} areas.`];
+      if (pictures > 0) {
+        parts.push(
+          pictures === 1
+            ? "One page had to be turned into a picture to do it safely, so its words can no longer be selected; Read text brings that back."
+            : `${pictures} pages had to be turned into pictures to do it safely, so their words can no longer be selected; Read text brings that back.`,
+        );
+      }
+      parts.push("Save to keep it. Bookmarks and the document's title are not changed, so check they do not mention what you removed.");
+      callbacks.current.onNotice(parts.join(" "));
+    } catch (e) {
+      callbacks.current.onNotice(`Could not black that out: ${describeError(e)}`);
+    } finally {
+      if (done > 0) {
+        // Earlier text edits cannot be taken back across this.
+        store.forgetUntilSave();
+        instance.textChanged();
+        if (pictures > 0) void backend.looksScanned(doc.id).then(setScanned).catch(() => undefined);
+      }
+      setRedactAsking(false);
+      setRedactBusy(false);
+    }
+  }, [backend, doc, redactBusy, store]);
 
   const [converting, setConverting] = useState(false);
   // ---- scanned documents ----------------------------------------------------------
@@ -466,6 +525,13 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
         onWord={() => void saveAsWord()}
         onReadText={scanned ? () => void readText() : undefined}
         reading={reading}
+        redacting={tool === "redact"}
+        onRedact={() => {
+          const starting = viewer.current?.getTool() !== "redact";
+          chooseTool("redact");
+          if (starting && redactCount === 0) callbacks.current.onNotice("Drag a box over anything you want removed. Nothing is changed until you press Black out.");
+          viewer.current?.focus();
+        }}
         editing={tool === "edit"}
         onEdit={() => {
           const starting = viewer.current?.getTool() !== "edit";
@@ -570,6 +636,35 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
         )}
         <div className="viewer-area">
           <div className="viewer-host" ref={host} />
+          {(tool === "redact" || redactCount > 0) && (
+            <div className="redact-bar" role="group" aria-label="Black out">
+              {redactBusy ? (
+                <span>Blacking out…</span>
+              ) : redactAsking ? (
+                <>
+                  <span>
+                    Remove what is under {redactCount === 1 ? "this area" : `these ${redactCount} areas`} for good? It cannot be brought back, not even with Undo.
+                  </span>
+                  <button className="danger redact-confirm" onClick={() => void blackOut()}>
+                    Black out for good
+                  </button>
+                  <button className="redact-cancel" onClick={() => setRedactAsking(false)}>
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="redact-count">{redactCount === 0 ? "Drag a box over what should go" : redactCount === 1 ? "1 area marked" : `${redactCount} areas marked`}</span>
+                  <button className="danger redact-apply" disabled={redactCount === 0} onClick={() => setRedactAsking(true)}>
+                    Black out…
+                  </button>
+                  <button className="redact-clear" disabled={redactCount === 0} onClick={() => viewer.current?.clearRedactMarks()}>
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           {findOpen && (
             <FindBar
               state={find.state}
