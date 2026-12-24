@@ -74,7 +74,16 @@ const BLUE = [30, 91, 216];
 /** What the app believes is on a page (which mirrors the engine). */
 const annotations = (app, page) => app.runAsync(`return await window.__annotations.load(arguments[0]);`, page);
 const count = (app, page) => app.run(`return (window.__annotations.peek(arguments[0]) ?? []).length`, page);
-const tool = (app, name) => app.click(`[data-tool="${name}"]`);
+// Lines and shapes each sit behind one button with a small arrow for the others.
+const GROUP = { line: "lines", arrow: "lines", rectangle: "shapes", ellipse: "shapes" };
+const tool = async (app, name) => {
+  if (GROUP[name] && !(await app.run(`return !!document.querySelector('.tools-inline [data-tool="' + arguments[0] + '"]')`, name))) {
+    await app.click(`[data-group="${GROUP[name]}"]`);
+    await app.click(`[data-group-tool="${name}"]`);
+    return;
+  }
+  await app.click(`[data-tool="${name}"]`);
+};
 const shot = async (app, name) => writeFileSync(join(shots, `${name}.png`), await app.screenshot());
 
 before(startDriver);

@@ -1756,3 +1756,36 @@ textarea.field {
 .tile-picture {
   grid-template: 150px / 100%;
 }
+
+/* Tools of one kind behind one button: the tool itself, and a slim arrow for the rest. */
+.tool-group {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.tool-group .tool.group-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.tool-group .tool.group-arrow {
+  width: 14px;
+  min-width: 14px;
+  padding: 0;
+  margin-left: -2px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.tool-group .tool.group-arrow svg {
+  width: 9px;
+  height: 9px;
+}
+.tool-group.active .tool.group-arrow {
+  background: var(--accent-soft, rgba(37, 99, 235, 0.12));
+}
+.group-popover {
+  top: calc(100% + 4px);
+  left: 0;
+}
+.group-popover {
+  min-width: 150px;
+}

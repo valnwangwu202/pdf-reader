@@ -38,7 +38,9 @@ interface Props {
   onSign(): void;
 }
 
-const TOOLS: { tool: Tool; title: string; icon: ReactNode }[] = [
+type ToolItem = { tool: Tool; title: string; icon: ReactNode };
+
+const TOOLS: ToolItem[] = [
   { tool: "select", title: "Select text and annotations (Esc)", icon: <IconCursor /> },
   { tool: "highlight", title: "Highlight text", icon: <IconHighlight /> },
   { tool: "underline", title: "Underline text", icon: <IconUnderline /> },
@@ -46,11 +48,79 @@ const TOOLS: { tool: Tool; title: string; icon: ReactNode }[] = [
   { tool: "note", title: "Add a note", icon: <IconNote /> },
   { tool: "text", title: "Type text onto the page", icon: <IconText /> },
   { tool: "pen", title: "Draw freehand", icon: <IconPen /> },
-  { tool: "line", title: "Draw a line", icon: <IconLine /> },
-  { tool: "arrow", title: "Draw an arrow", icon: <IconArrow /> },
-  { tool: "rectangle", title: "Draw a rectangle", icon: <IconRect /> },
-  { tool: "ellipse", title: "Draw an ellipse", icon: <IconEllipse /> },
 ];
+
+/** Tools of one kind share a button: it uses the one picked last, and a small arrow
+ *  beside it opens the others. */
+const GROUPS: { name: string; title: string; tools: ToolItem[] }[] = [
+  {
+    name: "lines",
+    title: "Lines",
+    tools: [
+      { tool: "line", title: "Draw a line", icon: <IconLine /> },
+      { tool: "arrow", title: "Draw an arrow", icon: <IconArrow /> },
+    ],
+  },
+  {
+    name: "shapes",
+    title: "Shapes",
+    tools: [
+      { tool: "rectangle", title: "Draw a rectangle", icon: <IconRect /> },
+      { tool: "ellipse", title: "Draw an ellipse", icon: <IconEllipse /> },
+    ],
+  },
+];
+
+const ALL_TOOLS: ToolItem[] = [...TOOLS, ...GROUPS.flatMap((g) => g.tools)];
+
+function ToolGroup({ group, tool, onTool }: { group: (typeof GROUPS)[number]; tool: Tool; onTool(tool: Tool): void }) {
+  const [open, setOpen] = useState(false);
+  const [last, setLast] = useState<Tool>(group.tools[0]!.tool);
+  const box = useRef<HTMLDivElement>(null);
+  const inGroup = group.tools.some((t) => t.tool === tool);
+  useEffect(() => {
+    if (inGroup) setLast(tool);
+  }, [inGroup, tool]);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    return () => window.removeEventListener("pointerdown", onDown, true);
+  }, [open]);
+  const shown = group.tools.find((t) => t.tool === (inGroup ? tool : last)) ?? group.tools[0]!;
+  return (
+    <div className={inGroup ? "tool-group active" : "tool-group"} ref={box}>
+      <button className={inGroup ? "tool active group-main" : "tool group-main"} data-tool={shown.tool} aria-pressed={inGroup} title={shown.title} onClick={() => onTool(shown.tool)}>
+        {shown.icon}
+      </button>
+      <button className="tool group-arrow" data-group={group.name} title={`More ${group.title.toLowerCase()}`} aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen((o) => !o)}>
+        <IconCaret />
+      </button>
+      {open && (
+        <div className="tools-popover group-popover" role="menu">
+          {group.tools.map((t) => (
+            <button
+              key={t.tool}
+              role="menuitem"
+              className={tool === t.tool ? "menu-tool active" : "menu-tool"}
+              data-group-tool={t.tool}
+              onClick={() => {
+                onTool(t.tool);
+                setLast(t.tool);
+                setOpen(false);
+              }}
+            >
+              {t.icon}
+              <span>{t.title.replace(/^Draw an? /, "").replace(/^./, (c) => c.toUpperCase())}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function AnnotationTools(props: Props) {
   const { tool, style } = props;
@@ -67,7 +137,7 @@ export function AnnotationTools(props: Props) {
     window.addEventListener("pointerdown", onDown, true);
     return () => window.removeEventListener("pointerdown", onDown, true);
   }, [toolsOpen]);
-  const current = TOOLS.find((t) => t.tool === tool);
+  const current = ALL_TOOLS.find((t) => t.tool === tool);
 
   // Close the colour menu when clicking anywhere else.
   useEffect(() => {
@@ -94,6 +164,9 @@ export function AnnotationTools(props: Props) {
             {t.icon}
           </button>
         ))}
+        {GROUPS.map((g) => (
+          <ToolGroup key={g.name} group={g} tool={tool} onTool={props.onTool} />
+        ))}
         <button className={tool === "sign" ? "tool active sign-button" : "tool sign-button"} title="Sign: draw your signature and place it" onClick={props.onSign}>
           <IconSign />
         </button>
@@ -105,7 +178,7 @@ export function AnnotationTools(props: Props) {
         </button>
         {toolsOpen && (
           <div className="tools-popover" role="menu">
-            {TOOLS.map((t) => (
+            {ALL_TOOLS.map((t) => (
               <button
                 key={t.tool}
                 role="menuitem"
