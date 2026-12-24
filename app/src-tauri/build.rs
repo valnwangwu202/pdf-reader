@@ -30,6 +30,8 @@ fn copy_pdfium_beside_the_executable() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     if let Some(profile_dir) = out_dir.ancestors().nth(3) {
         let dest: &Path = &profile_dir.join(file);
+        // Run again if the copy goes missing, not only when the source changes.
+        println!("cargo:rerun-if-changed={}", dest.display());
         if let Err(e) = std::fs::copy(&source, dest) {
             println!("cargo:warning=could not copy PDFium to {}: {e}", dest.display());
         }
