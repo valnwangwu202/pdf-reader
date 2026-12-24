@@ -1877,11 +1877,11 @@ textarea.field {
 }
 .home-fan {
   position: absolute;
-  right: -30px;
-  bottom: -70px;
-  width: 330px;
-  height: 330px;
-  opacity: 0.13;
+  right: 150px;
+  top: -18px;
+  width: 300px;
+  height: 250px;
+  opacity: 0.2;
   pointer-events: none;
 }
 .home-hero .home-logo {

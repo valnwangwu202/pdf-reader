@@ -42,7 +42,6 @@ export function Home({ backend, recent, open, onOpen, onChoose, onRemove }: Prop
         <Fan />
         <img className="home-logo" src={logo} alt="" width={76} height={76} />
         <div className="home-words">
-          <p className="home-hello">{greeting()}</p>
           <h1>Inkwell</h1>
           <p>Open a PDF to get started, or drop one anywhere on this window.</p>
         </div>
@@ -76,26 +75,20 @@ export function Home({ backend, recent, open, onOpen, onChoose, onRemove }: Prop
   );
 }
 
-function greeting(): string {
-  const hour = new Date().getHours();
-  return hour < 5 ? "Good evening" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
-}
-
-/** The fan of pages from the logo, as a faint ornament. */
+/** A few loose sheets of paper, as a faint ornament in the corner of the panel. */
 function Fan() {
-  const blades = [14, 36, 54, 72, 90, 108, 126, 144, 166];
+  const sheet = (x: number, y: number, turn: number) => (
+    <g transform={`translate(${x} ${y}) rotate(${turn})`} fill="none" stroke="#fff" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round">
+      <path d="M0 0h30l12 12v46H0z" fill="rgba(255,255,255,0.10)" />
+      <path d="M30 0v12h12" />
+      <path d="M8 22h26M8 30h26M8 38h26M8 46h16" strokeWidth="1.3" />
+    </g>
+  );
   return (
-    <svg className="home-fan" viewBox="0 0 100 100" aria-hidden="true">
-      {blades.map((a) => {
-        const r = (a * Math.PI) / 180;
-        const len = 48;
-        const [tx, ty] = [50 - len * Math.cos(r), 84 - len * Math.sin(r)];
-        const bend = 0.3 * Math.abs(Math.cos(r)) + 0.06;
-        const [nx, ny] = [-(ty - 84), tx - 50];
-        const up = ny < 0 ? 1 : -1;
-        const [cx, cy] = [(50 + tx) / 2 + up * nx * bend, (84 + ty) / 2 + up * ny * bend];
-        return <path key={a} d={`M50 84Q${cx} ${cy} ${tx} ${ty}Q${cx} ${cy - 5} 50 78z`} fill="#fff" />;
-      })}
+    <svg className="home-fan" viewBox="0 0 120 100" aria-hidden="true">
+      {sheet(14, 30, -14)}
+      {sheet(44, 16, 2)}
+      {sheet(76, 26, 16)}
     </svg>
   );
 }
