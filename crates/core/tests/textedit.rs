@@ -175,14 +175,19 @@ fn a_chosen_font_size_and_colour_are_applied() {
     let lines = e.text_lines(info.id, 0).unwrap();
     let line = lines.iter().find(|l| !l.bold && l.text.split_whitespace().count() >= 6).unwrap().clone();
     let family = Engine::font_families().into_iter().find(|f| f.contains("Mono") || f.contains("Courier") || f == "Consolas").expect("a fixed-width font is installed");
-    let request = TextEdit { font: Some(family.clone()), size: Some(line.size * 2.0), color: Some("#c00000".into()), bold: Some(true), ..edit(line.rect, "Big red words") };
+    let request = TextEdit { font: Some(family.clone()), size: Some(line.size * 2.0), color: Some("#c00000".into()), bold: Some(true), italic: Some(true), ..edit(line.rect, "Big red words") };
     let result = e.edit_text(info.id, 0, request).unwrap();
     assert_eq!(result.substituted, None, "the font asked for was used");
     let changed = result.lines.iter().find(|l| l.text == "Big red words").unwrap();
     assert_eq!(changed.font, family, "the font is named as the computer lists it");
     assert!((changed.size - line.size * 2.0).abs() < 0.11);
     assert_eq!(changed.color, "#c00000");
-    assert!(changed.bold);
+    assert!(changed.bold && changed.italic);
+    // Taking bold and italic off again stands the letters back up.
+    let plain = TextEdit { bold: Some(false), italic: Some(false), ..edit(changed.rect, "Big red words") };
+    let result = e.edit_text(info.id, 0, plain).unwrap();
+    let changed = result.lines.iter().find(|l| l.text == "Big red words").unwrap();
+    assert!(!changed.bold && !changed.italic);
     e.close(info.id).unwrap();
 }
 
@@ -239,6 +244,23 @@ fn spaces_and_hyphens_read_back_plainly_whatever_the_font() {
         }
     }
     assert!(tried > 0, "at least one font was tried");
+    e.close(info.id).unwrap();
+
+    // Bold and italic work for every font, including those that come in one cut only.
+    let info = e.open(&copy_of("basic.pdf", "bolditalic"), None).unwrap();
+    let mut y = 300.0;
+    for family in Engine::font_families() {
+        let text = format!("Heavy and leaning {}", y as u32);
+        let new = NewText { x: 60.0, y, text: text.clone(), font: family.clone(), size: 9.0, color: "#000000".into(), bold: true, italic: true };
+        let result = e.add_text(info.id, 0, new).unwrap_or_else(|err| panic!("{family}: {err}"));
+        let line = result.lines.iter().find(|l| l.text == text).unwrap_or_else(|| panic!("{family}: {:?}", result.lines.iter().map(|l| &l.text).collect::<Vec<_>>()));
+        assert!(line.bold, "{family} in bold");
+        assert!(line.italic, "{family} in italic");
+        y += 10.0;
+        if y > 760.0 {
+            break;
+        }
+    }
     assert!(named * 2 >= tried, "most fonts are named as the computer names them: {named} of {tried}");
     e.close(info.id).unwrap();
 }

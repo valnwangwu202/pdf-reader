@@ -679,6 +679,9 @@ pub struct TextPiece {
     pub color: [u8; 3],
     /// Drawn with no ink: the hidden text layer of a scanned page.
     pub invisible: bool,
+    /// Width of the outline drawn round each letter to thicken it, 0 for none: how
+    /// bold is made from a font that has no bold of its own.
+    pub stroke: f32,
 }
 
 /// Which font new text is set in.
@@ -994,6 +997,14 @@ impl<'a> Page<'a> {
                 weight: unsafe { lib.FPDFFont_GetWeight(font) },
                 color: [r as u8, g as u8, b as u8],
                 invisible: mode == RENDER_INVISIBLE,
+                stroke: {
+                    const RENDER_FILL_STROKE: i32 = 2;
+                    let mut width = 0.0f32;
+                    if mode == RENDER_FILL_STROKE {
+                        unsafe { lib.FPDFPageObj_GetStrokeWidth(object, &mut width) };
+                    }
+                    width.max(0.0)
+                },
             });
         }
         unsafe { lib.FPDFText_ClosePage(text) };
@@ -1004,7 +1015,9 @@ impl<'a> Page<'a> {
     /// matrix. It takes the place of `before` in the page's drawing order (so it stays in
     /// front of or behind the same things and reads in the same order), or goes on top.
     /// Returns the new object, or None if it could not be made.
-    pub fn make_text(&self, doc: &Document<'a>, font: &FontSource, nominal: f32, matrix: [f32; 6], color: [u8; 3], text: &str, before: Option<usize>) -> Option<usize> {
+    /// A `stroke` above 0 thickens the letters with an outline of that width.
+    #[allow(clippy::too_many_arguments)]
+    pub fn make_text(&self, doc: &Document<'a>, font: &FontSource, nominal: f32, matrix: [f32; 6], color: [u8; 3], stroke: f32, text: &str, before: Option<usize>) -> Option<usize> {
         let lib = self.lib;
         let font = match font {
             FontSource::SameAs(object) => unsafe { lib.FPDFTextObj_GetFont(*object as FPDF_PAGEOBJECT) },
@@ -1028,6 +1041,14 @@ impl<'a> Page<'a> {
             unsafe { lib.FPDFPageObj_Destroy(made) };
             return None;
         }
+        if stroke > 0.0 {
+            const RENDER_FILL_STROKE: i32 = 2;
+            unsafe {
+                lib.FPDFPageObj_SetStrokeColor(made, c_uint::from(color[0]), c_uint::from(color[1]), c_uint::from(color[2]), 255);
+                lib.FPDFPageObj_SetStrokeWidth(made, stroke);
+                lib.FPDFTextObj_SetTextRenderMode(made, RENDER_FILL_STROKE as _);
+            }
+        }
         let count = unsafe { lib.FPDFPage_CountObjects(self.handle) }.max(0);
         let place = before.and_then(|first| (0..count).find(|i| unsafe { lib.FPDFPage_GetObject(self.handle, *i) } as usize == first));
         let placed = place.is_some_and(|index| unsafe { lib.FPDFPage_InsertObjectAtIndex(self.handle, made, index as usize) } != 0);
@@ -1047,6 +1068,60 @@ impl<'a> Page<'a> {
                 }
             }
         }
+    }
+
+    /// How much of the page its largest picture covers, from 0 to 1. A scanned page is
+    /// one picture from edge to edge.
+    pub fn largest_picture_share(&self, page_width: f32, page_height: f32) -> f32 {
+        let lib = self.lib;
+        let count = unsafe { lib.FPDFPage_CountObjects(self.handle) }.max(0);
+        let mut largest = 0.0f32;
+        for i in 0..count {
+            let object = unsafe { lib.FPDFPage_GetObject(self.handle, i) };
+            if object.is_null() || unsafe { lib.FPDFPageObj_GetType(object) } != PAGEOBJ_IMAGE {
+                continue;
+            }
+            let (mut l, mut b, mut r, mut t) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            if unsafe { lib.FPDFPageObj_GetBounds(object, &mut l, &mut b, &mut r, &mut t) } != 0 {
+                largest = largest.max((r - l).abs() * (t - b).abs());
+            }
+        }
+        if page_width > 0.0 && page_height > 0.0 { (largest / (page_width * page_height)).min(1.0) } else { 0.0 }
+    }
+
+    /// Sets a word on the page with no ink: it can be found, selected and copied, but
+    /// the picture of the page is what is seen. `font` None means the standard Helvetica.
+    /// `place` is given the left and right edges of the word as it would be drawn at the
+    /// origin, and answers with the matrix that puts it where it belongs.
+    pub fn add_hidden_text(&self, doc: &Document<'a>, font: Option<usize>, size: f32, text: &str, place: impl FnOnce(f32, f32) -> [f32; 6]) -> bool {
+        const RENDER_INVISIBLE: i32 = 3;
+        let lib = self.lib;
+        let made = match font {
+            Some(font) => unsafe { lib.FPDFPageObj_CreateTextObj(doc.handle, font as FPDF_FONT, size) },
+            None => unsafe { lib.FPDFPageObj_NewTextObj(doc.handle, "Helvetica", size) },
+        };
+        if made.is_null() {
+            return false;
+        }
+        let wide_text = wide(text);
+        let (mut l, mut b, mut r, mut t) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let ok = unsafe {
+            lib.FPDFText_SetText(made, wide_text.as_ptr()) != 0
+                && lib.FPDFPageObj_GetBounds(made, &mut l, &mut b, &mut r, &mut t) != 0
+                && r > l
+                && lib.FPDFTextObj_SetTextRenderMode(made, RENDER_INVISIBLE as _) != 0
+        };
+        if !ok {
+            unsafe { lib.FPDFPageObj_Destroy(made) };
+            return false;
+        }
+        let m = place(l, r);
+        let m = FS_MATRIX { a: m[0], b: m[1], c: m[2], d: m[3], e: m[4], f: m[5] };
+        unsafe {
+            lib.FPDFPageObj_SetMatrix(made, &m);
+            lib.FPDFPage_InsertObject(self.handle, made);
+        }
+        true
     }
 
     /// Slides objects across the page.

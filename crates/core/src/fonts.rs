@@ -30,6 +30,21 @@ pub struct Found {
     pub id: ID,
     pub family: String,
     pub data: Vec<u8>,
+    /// Whether the file itself is a bold or a slanted cut. When it is not and bold or
+    /// italic was wanted, the look has to be made by thickening or slanting the letters.
+    pub bold: bool,
+    pub italic: bool,
+}
+
+fn found(db: &Database, id: ID, fallback: &str, data: Vec<u8>) -> Found {
+    let face = db.face(id);
+    Found {
+        id,
+        family: face.and_then(|f| f.families.first().map(|(name, _)| name.clone())).unwrap_or_else(|| fallback.to_owned()),
+        data,
+        bold: face.is_some_and(|f| f.weight.0 >= 600),
+        italic: face.is_some_and(|f| f.style != Style::Normal),
+    }
 }
 
 fn database() -> &'static Database {
@@ -136,18 +151,16 @@ pub fn closest(wanted: &Wanted, skip: &[ID]) -> Option<Found> {
     for family in candidates(wanted.family, wanted.class) {
         let query = Query { families: &[Family::Name(&family)], weight, stretch: Stretch::Normal, style };
         let Some(id) = db.query(&query).filter(|id| !skip.contains(id)) else { continue };
-        let found = db.with_face_data(id, |data, index| usable(data, index, wanted.text).then(|| data.to_vec())).flatten();
-        if let Some(data) = found {
-            let family = db.face(id).and_then(|f| f.families.first().map(|(name, _)| name.clone())).unwrap_or(family);
-            return Some(Found { id, family, data });
+        let data = db.with_face_data(id, |data, index| usable(data, index, wanted.text).then(|| data.to_vec())).flatten();
+        if let Some(data) = data {
+            return Some(found(db, id, &family, data));
         }
     }
     // Unusual characters (arrows, other alphabets): any font at all that has them.
     let text = wanted.text;
     for face in db.faces().filter(|face| !skip.contains(&face.id)) {
         if let Some(Some(data)) = db.with_face_data(face.id, |data, index| usable(data, index, text).then(|| data.to_vec())) {
-            let family = face.families.first().map(|(name, _)| name.clone()).unwrap_or_default();
-            return Some(Found { id: face.id, family, data });
+            return Some(found(db, face.id, "", data));
         }
     }
     None

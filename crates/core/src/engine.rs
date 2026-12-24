@@ -16,6 +16,7 @@ use pdfium_render::prelude::{Pdfium, PdfiumLibraryBindingsAccessor};
 use crate::annotations;
 use crate::convert;
 use crate::fonts;
+use crate::ocr;
 use crate::textedit;
 use crate::error::{Error, Result};
 use crate::geometry::PageGeometry;
@@ -157,6 +158,8 @@ enum Request {
         reply: Reply<Vec<FormField>>,
     },
     TextLines { doc: DocId, page: u32, reply: Reply<Vec<TextLine>> },
+    ScanPicture { doc: DocId, page: u32, reply: Reply<Option<(ocr::GrayImage, f32)>> },
+    AddHiddenText { doc: DocId, page: u32, lines: Vec<ocr::HiddenLine>, reply: Reply<u32> },
     EditText { doc: DocId, page: u32, edit: TextEdit, reply: Reply<TextEditResult> },
     AddText { doc: DocId, page: u32, text: NewText, reply: Reply<TextEditResult> },
     PageContent {
@@ -403,6 +406,17 @@ impl Engine {
         })
     }
 
+    /// If the page is a picture of text (a scan) with no text of its own, its picture in
+    /// grey at a size fit for reading, with the number of pixels to a point.
+    pub fn scan_picture(&self, doc: DocId, page: u32) -> Result<Option<(ocr::GrayImage, f32)>> {
+        self.call(Priority::Background, |reply| Request::ScanPicture { doc, page, reply })
+    }
+
+    /// Sets words on a page invisibly, over the picture of them. Returns how many were set.
+    pub fn add_hidden_text(&self, doc: DocId, page: u32, lines: Vec<ocr::HiddenLine>) -> Result<u32> {
+        self.call(Priority::Background, |reply| Request::AddHiddenText { doc, page, lines, reply })
+    }
+
     /// The page's own text, line by line, for editing.
     pub fn text_lines(&self, doc: DocId, page: u32) -> Result<Vec<TextLine>> {
         self.call(Priority::Interactive, |reply| Request::TextLines { doc, page, reply })
@@ -507,16 +521,34 @@ fn set_in_installed_font(
                 font
             }
         };
-        let object = page
-            .make_text(document, &pdfium::FontSource::Loaded(font), nominal, matrix, color, wanted.text, before)
-            .ok_or_else(|| Error::Engine("the text could not be set".into()))?;
-        match page.text_pieces().into_iter().find(|p| p.object == object) {
-            Some(piece) if !must_read_back || squeezed(&piece.text) == squeezed(wanted.text) => Ok(Ok((piece, found.family))),
-            Some(_) | None if must_read_back => {
+        // A font with no bold or slanted cut of its own gets the look made for it:
+        // letters thickened by a fine outline, or leaned over.
+        let mut thicken = wanted.bold && !found.bold;
+        let mut slant = wanted.italic && !found.italic;
+        loop {
+            let stroke = if thicken { nominal * 0.03 } else { 0.0 };
+            let leaned = textedit::with_lean(matrix, if slant { 0.2 } else { 0.0 });
+            let object = page
+                .make_text(document, &pdfium::FontSource::Loaded(font), nominal, leaned, color, stroke, wanted.text, before)
+                .ok_or_else(|| Error::Engine("the text could not be set".into()))?;
+            let piece = page.text_pieces().into_iter().find(|p| p.object == object);
+            // Some fonts call themselves bold without saying so in a way the file records;
+            // the look is then made the same way, so it reads as bold when opened again.
+            let (lacks_bold, lacks_italic) = piece.as_ref().map_or((false, false), |p| (wanted.bold && !textedit::is_bold(p), wanted.italic && !textedit::is_italic(p)));
+            if (lacks_bold && !thicken) || (lacks_italic && !slant) {
                 page.remove_objects(&[object]);
-                Ok(Err(found.id))
+                thicken |= lacks_bold;
+                slant |= lacks_italic;
+                continue;
             }
-            _ => Err(Error::Engine("the text could not be set".into())),
+            return match piece {
+                Some(piece) if !must_read_back || squeezed(&piece.text) == squeezed(wanted.text) => Ok(Ok((piece, found.family))),
+                Some(_) | None if must_read_back => {
+                    page.remove_objects(&[object]);
+                    Ok(Err(found.id))
+                }
+                _ => Err(Error::Engine("the text could not be set".into())),
+            };
         }
     };
     for _ in 0..4 {
@@ -734,6 +766,12 @@ impl<'a> Worker<'a> {
             } => {
                 let _ = reply.send(self.set_form_field(doc, page, index, change));
             }
+            Request::ScanPicture { doc, page, reply } => {
+                let _ = reply.send(self.scan_picture(doc, page));
+            }
+            Request::AddHiddenText { doc, page, lines, reply } => {
+                let _ = reply.send(self.add_hidden_text(doc, page, lines));
+            }
             Request::TextLines { doc, page, reply } => {
                 let _ = reply.send(self.text_lines(doc, page));
             }
@@ -856,6 +894,72 @@ impl<'a> Worker<'a> {
         Ok(info)
     }
 
+    fn scan_picture(&mut self, id: DocId, page: u32) -> Result<Option<(ocr::GrayImage, f32)>> {
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        let loaded = doc.page(page)?;
+        let g = &loaded.geometry;
+        let letters = loaded.page.text_pieces().iter().map(|p| p.drawn.chars().filter(|c| !c.is_whitespace()).count()).sum::<usize>();
+        // A scan is one picture over most of the page, with next to no text of its own.
+        if letters > 8 || loaded.page.largest_picture_share(g.view_w, g.view_h) < 0.5 {
+            return Ok(None);
+        }
+        // 300 dots to the inch reads well; very large pages are held to a sensible size.
+        let scale = (300.0f32 / 72.0).min(4200.0 / g.view_w.max(g.view_h));
+        let (w, h) = ((g.view_w * scale).round() as i32, (g.view_h * scale).round() as i32);
+        if w < 8 || h < 8 {
+            return Ok(None);
+        }
+        let bgra = loaded.page.render(w, h, scale, 0.0, 0.0).ok_or_else(|| Error::Engine("could not draw the page".into()))?;
+        let pixels = bgra.chunks_exact(4).map(|p| ((u32::from(p[2]) * 77 + u32::from(p[1]) * 150 + u32::from(p[0]) * 29) >> 8) as u8).collect();
+        Ok(Some((ocr::GrayImage { width: w as u32, height: h as u32, pixels }, scale)))
+    }
+
+    fn add_hidden_text(&mut self, id: DocId, page: u32, lines: Vec<ocr::HiddenLine>) -> Result<u32> {
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        doc.page(page)?;
+        let loaded = doc.pages.front().unwrap();
+        let g = &loaded.geometry;
+        let mut set = 0;
+        for line in &lines {
+            for (text, x, width) in &line.words {
+                let text = textedit::clean(text);
+                if text.is_empty() || *width <= 0.0 {
+                    continue;
+                }
+                // The standard font covers Western letters; anything else needs a font that has them.
+                let font = if text.chars().all(|c| (' '..='\u{00FF}').contains(&c)) {
+                    None
+                } else {
+                    let wanted = fonts::Wanted { family: "Arial", bold: false, italic: false, class: fonts::Class::Sans, text: &text };
+                    let Some(found) = fonts::closest(&wanted, &[]) else { continue };
+                    Some(match doc.loaded_fonts.iter().find(|(id, _)| *id == found.id) {
+                        Some((_, font)) => *font,
+                        None => {
+                            let Some(font) = doc.document.load_font(&found.data) else { continue };
+                            doc.loaded_fonts.push((found.id, font));
+                            font
+                        }
+                    })
+                };
+                let base = g.text_matrix(*x, line.baseline);
+                let placed = loaded.page.add_hidden_text(&doc.document, font, line.size, &text, |left, right| {
+                    // Stretched sideways so the word covers exactly the word in the picture.
+                    let k = width / (right - left);
+                    [base[0] * k, base[1] * k, base[2], base[3], base[4] - base[0] * k * left, base[5] - base[1] * k * left]
+                });
+                if placed {
+                    set += 1;
+                }
+            }
+        }
+        if set > 0 {
+            loaded.page.generate_content();
+            doc.text.retain(|(p, _)| *p != page);
+            doc.search_text.remove(&page);
+        }
+        Ok(set)
+    }
+
     fn text_lines(&mut self, id: DocId, page: u32) -> Result<Vec<TextLine>> {
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
         let loaded = doc.page(page)?;
@@ -927,7 +1031,7 @@ impl<'a> Worker<'a> {
             if !restyled && text.chars().all(own_font_can) {
                 // The file's own font, kept only if the words read back as typed: some
                 // fonts number their letters in ways that cannot be written to.
-                if let Some(object) = loaded.page.make_text(&doc.document, &pdfium::FontSource::SameAs(first.object), nominal, matrix, color, &text, Some(first.object)) {
+                if let Some(object) = loaded.page.make_text(&doc.document, &pdfium::FontSource::SameAs(first.object), nominal, matrix, color, first.stroke, &text, Some(first.object)) {
                     match loaded.page.text_pieces().into_iter().find(|p| p.object == object) {
                         Some(piece) if squeezed(&piece.text) == squeezed(&text) => made = Some(piece),
                         _ => loaded.page.remove_objects(&[object]),

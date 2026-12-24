@@ -3,6 +3,7 @@
 
 mod annotations;
 pub mod convert;
+pub mod ocr;
 mod engine;
 mod error;
 mod fonts;

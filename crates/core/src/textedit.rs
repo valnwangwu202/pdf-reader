@@ -55,14 +55,36 @@ fn family_of(pdf_name: &str) -> String {
     crate::fonts::installed_family(bare).or_else(|| crate::fonts::installed_family(&guess)).unwrap_or(guess)
 }
 
-fn is_bold(piece: &TextPiece) -> bool {
+pub fn is_bold(piece: &TextPiece) -> bool {
     let name = piece.font.to_ascii_lowercase();
-    (600..=900).contains(&piece.weight) || piece.flags & 0x40000 != 0 || name.contains("bold") || name.contains("black") || name.contains("heavy")
+    (600..=900).contains(&piece.weight) || piece.flags & 0x40000 != 0 || name.contains("bold") || name.contains("black") || name.contains("heavy") || piece.stroke > piece.nominal * 0.015
 }
 
-fn is_italic(piece: &TextPiece) -> bool {
+/// How far the letters lean: 0 for upright, about 0.2 for a slant made by leaning them.
+pub fn lean(matrix: &[f32; 6]) -> f32 {
+    let [a, b, c, d, ..] = *matrix;
+    let along = a * a + b * b;
+    let up = (a * d - b * c).abs();
+    if along > 0.0 && up > 0.0 { (a * c + b * d) / up } else { 0.0 }
+}
+
+/// The matrix with its letters leaning by `lean` (0 stands them upright).
+pub fn with_lean(matrix: [f32; 6], lean_to: f32) -> [f32; 6] {
+    let [a, b, c, d, e, f] = matrix;
+    let along = a * a + b * b;
+    if along <= 0.0 {
+        return matrix;
+    }
+    // Take out whatever lean there is, then add the one asked for.
+    let k = (a * c + b * d) / along;
+    let (uc, ud) = (c - a * k, d - b * k);
+    let up = (a * ud - b * uc).abs() / along;
+    [a, b, uc + a * lean_to * up, ud + b * lean_to * up, e, f]
+}
+
+pub fn is_italic(piece: &TextPiece) -> bool {
     let name = piece.font.to_ascii_lowercase();
-    piece.flags & 0x40 != 0 || name.contains("italic") || name.contains("oblique")
+    piece.flags & 0x40 != 0 || name.contains("italic") || name.contains("oblique") || lean(&piece.matrix) > 0.1
 }
 
 /// How far along its own writing direction a piece reaches, in user space.
@@ -188,6 +210,21 @@ pub fn lines(pieces: &[TextPiece], geometry: &PageGeometry) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letters_can_be_leaned_and_stood_up_again() {
+        let upright = [12.0, 0.0, 0.0, 12.0, 50.0, 700.0];
+        assert_eq!(lean(&upright), 0.0);
+        let leaning = with_lean(upright, 0.2);
+        assert!((lean(&leaning) - 0.2).abs() < 1e-5);
+        assert_eq!((leaning[0], leaning[1], leaning[4], leaning[5]), (12.0, 0.0, 50.0, 700.0), "the baseline does not move");
+        let back = with_lean(leaning, 0.0);
+        assert!((back[2]).abs() < 1e-5 && (back[3] - 12.0).abs() < 1e-5);
+        // The same on a page turned a quarter: text running up the sheet.
+        let turned = [0.0, 10.0, -10.0, 0.0, 300.0, 40.0];
+        assert!(lean(&turned).abs() < 1e-6);
+        assert!((lean(&with_lean(turned, 0.2)) - 0.2).abs() < 1e-5);
+    }
 
     #[test]
     fn typed_text_is_flattened_to_one_clean_line() {
