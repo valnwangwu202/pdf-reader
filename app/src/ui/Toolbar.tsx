@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { FitMode } from "../lib/layout";
-import { IconDown, IconMinus, IconPlus, IconSearch, IconSidebar, IconUp } from "./icons";
+import { IconDown, IconMinus, IconPlus, IconPrint, IconSearch, IconSidebar, IconUp } from "./icons";
 
 interface Props {
   page: number;
@@ -14,6 +14,7 @@ interface Props {
   onZoom(zoom: number): void;
   onFit(fit: FitMode): void;
   onFind(): void;
+  onPrint(): void;
 }
 
 const PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
@@ -90,6 +91,9 @@ export function Toolbar(props: Props) {
         <IconPlus />
       </button>
       <div className="tool-spacer" />
+      <button className="tool print-button" onClick={props.onPrint} title="Print (Ctrl+P)">
+        <IconPrint />
+      </button>
       <button className="tool" onClick={props.onFind} title="Find (Ctrl+F)">
         <IconSearch />
       </button>

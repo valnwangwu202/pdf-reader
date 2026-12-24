@@ -3,6 +3,7 @@ import type { Backend, DocInfo } from "../backend";
 import { savedPosition, savePosition } from "../lib/storage";
 import { PreviewCache } from "../viewer/previews";
 import { Viewer, type ViewState } from "../viewer/Viewer";
+import { PrintDialog } from "./PrintDialog";
 import { FindBar } from "./FindBar";
 import { Outline } from "./Outline";
 import { Thumbnails } from "./Thumbnails";
@@ -29,6 +30,7 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
   const [panel, setPanel] = useState<Panel>(doc.hasOutline ? "bookmarks" : "pages");
   const [findOpen, setFindOpen] = useState(false);
   const [findFocus, setFindFocus] = useState(0);
+  const [printOpen, setPrintOpen] = useState(false);
 
   const callbacks = useRef({ onOpenUrl, onNotice });
   callbacks.current = { onOpenUrl, onNotice };
@@ -119,6 +121,14 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
     if (text) await navigator.clipboard.writeText(text);
   }, [doc]);
 
+  const openPrint = useCallback(() => {
+    if (!doc.canPrint) {
+      callbacks.current.onNotice("The author of this document has not allowed printing.");
+      return;
+    }
+    setPrintOpen(true);
+  }, [doc]);
+
   // Keyboard shortcuts for the document that is in front.
   useEffect(() => {
     if (!active) return;
@@ -129,7 +139,11 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
       const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement;
       const key = event.key.toLowerCase();
 
-      if (mod && key === "f") {
+      if (printOpen) return; // the print dialog has the keyboard
+      if (mod && key === "p") {
+        event.preventDefault();
+        openPrint();
+      } else if (mod && key === "f") {
         event.preventDefault();
         setFindOpen(true);
         setFindFocus((n) => n + 1);
@@ -183,7 +197,7 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, findOpen, find, toggleSidebar, copySelection, closeFind, doc]);
+  }, [active, findOpen, find, toggleSidebar, copySelection, closeFind, doc, printOpen, openPrint]);
 
   return (
     <div className="doc" hidden={!active}>
@@ -202,7 +216,19 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
           setFindOpen(true);
           setFindFocus((n) => n + 1);
         }}
+        onPrint={openPrint}
       />
+      {printOpen && (
+        <PrintDialog
+          doc={doc}
+          backend={backend}
+          currentPage={view.page}
+          onClose={() => {
+            setPrintOpen(false);
+            viewer.current?.focus();
+          }}
+        />
+      )}
       <div className="doc-body">
         {sidebarOpen && (
           <aside className="sidebar">

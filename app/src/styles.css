@@ -686,3 +686,83 @@ select:focus-visible,
 .modal-actions button:not(.primary) {
   background: var(--surface-2);
 }
+
+/* ---- printing ---------------------------------------------------------------- */
+
+.print-dialog .print-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.print-dialog .print-choice input[type="radio"] {
+  width: auto;
+  margin: 0;
+}
+.print-dialog .print-range {
+  flex: 1;
+  margin: 0;
+}
+.print-dialog progress {
+  width: 100%;
+}
+.print-note {
+  opacity: 0.7;
+  font-size: 12px;
+}
+
+#print-root {
+  display: none;
+}
+
+/* Each sheet follows its page: upright pages print portrait, wide pages landscape. */
+@page {
+  size: portrait;
+  margin: 0;
+}
+@page wide {
+  size: landscape;
+  margin: 0;
+}
+
+@media print {
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+  #root {
+    display: none !important;
+  }
+  #print-root {
+    display: block;
+  }
+  .print-sheet {
+    width: 100vw;
+    height: 99.6vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    break-after: page;
+    break-inside: avoid;
+  }
+  .print-sheet:last-child {
+    break-after: auto;
+  }
+  .print-sheet.wide {
+    page: wide;
+  }
+  /* Lengths in vw and vh are measured on the first sheet, so a sheet turned the
+     other way swaps them. */
+  .print-sheet.turned {
+    width: 100vh;
+    height: 99.6vw;
+  }
+  .print-sheet img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+  }
+}

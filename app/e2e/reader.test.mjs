@@ -207,6 +207,34 @@ describe("opening a document", () => {
     assert.equal(await app.run(`return document.querySelectorAll('.hit').length`), 0);
   });
 
+  it("prepares the chosen pages for the printer", async () => {
+    // The system print dialog cannot be driven from here, so note that it was asked for.
+    await app.run(`window.__printed = 0; window.print = () => { window.__printed++; }`);
+    await app.click(".print-button");
+    await app.waitFor(`return !!document.querySelector('.print-dialog')`, { what: "print dialog" });
+    await app.click(".print-range");
+    await app.type(".print-range", "9");
+    assert.equal(await app.run(`return document.querySelector('.print-dialog .primary').disabled`), true, "page 9 of 3 is refused");
+    await app.run(
+      `const i = document.querySelector('.print-range');
+       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '1, 3');
+       i.dispatchEvent(new Event('input', { bubbles: true }));`,
+    );
+    await app.click(".print-dialog .primary");
+    await app.waitFor(`return window.__printed === 1`, { what: "print dialog requested" });
+    const sheets = await app.run(
+      `return [...document.querySelectorAll('#print-root .print-sheet img')].map((i) => [i.alt, i.naturalWidth, i.naturalHeight])`,
+    );
+    // A4 at 150 dots per inch.
+    assert.deepEqual(sheets, [
+      ["Page 1", 1240, 1754],
+      ["Page 3", 1240, 1754],
+    ]);
+    await app.waitFor(`return !document.querySelector('.print-dialog')`, { what: "dialog closes" });
+    await app.run(`window.dispatchEvent(new Event('afterprint'))`);
+    assert.equal(await app.run(`return document.querySelectorAll('#print-root').length`), 0);
+  });
+
   it("switches the side panel to page thumbnails and navigates from them", async () => {
     await app.run(`[...document.querySelectorAll('.sidebar-tabs button')].find((b) => b.textContent === 'Pages').click()`);
     await app.waitFor(`return document.querySelectorAll('.thumb').length === 3`, { what: "three thumbnails" });
