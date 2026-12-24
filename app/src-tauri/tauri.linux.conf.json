@@ -1,6 +1,11 @@
 {
   "bundle": {
     "targets": ["deb"],
-    "resources": { "../../vendor/pdfium/linux-x64/lib/libpdfium.so": "libpdfium.so" }
+    "resources": {
+      "../../vendor/pdfium/linux-x64/lib/libpdfium.so": "libpdfium.so",
+      "../../vendor/pdfium/linux-x64/licenses/": "licenses/",
+      "../../vendor/pdfium/linux-x64/LICENSE": "licenses/pdfium-binaries.txt",
+      "../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md"
+    }
   }
 }

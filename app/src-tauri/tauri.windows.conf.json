@@ -1,5 +1,13 @@
 {
   "bundle": {
-    "resources": { "../../vendor/pdfium/win-x64/bin/pdfium.dll": "pdfium.dll" }
+    "resources": {
+      "../../vendor/pdfium/win-x64/bin/pdfium.dll": "pdfium.dll",
+      "../../vendor/pdfium/win-x64/licenses/": "licenses/",
+      "../../vendor/pdfium/win-x64/LICENSE": "licenses/pdfium-binaries.txt",
+      "../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md"
+    },
+    "windows": {
+      "nsis": { "installMode": "currentUser" }
+    }
   }
 }
