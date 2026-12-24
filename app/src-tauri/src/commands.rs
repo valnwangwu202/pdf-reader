@@ -6,7 +6,7 @@ use std::sync::Arc;
 use pdf_core::{
     Annotation, AnnotationDraft, CancelToken, DocId, DocInfo, Error, FieldChange, FormField,
     LinkInfo, NewText, OutlineItem, PageEdit, PageText, Priority, Rect, Redacted, SearchHit,
-    SearchOptions, TextEdit, TextEditResult, TextLine, TextUndone, TileRequest,
+    SearchOptions, Security, TextEdit, TextEditResult, TextLine, TextUndone, TileRequest,
 };
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
@@ -190,9 +190,14 @@ pub async fn save_document(
     state: State<'_, AppState>,
     doc: DocId,
     path: Option<String>,
+    security: Option<Security>,
 ) -> CmdResult<DocInfo> {
     let engine = state.engine.clone();
-    blocking(move || engine.save(doc, path.map(Into::into))).await
+    blocking(move || match security {
+        Some(security) => engine.save_secured(doc, path.map(Into::into), security),
+        None => engine.save(doc, path.map(Into::into)),
+    })
+    .await
 }
 
 /// Converts the document to a Word file at `path`.

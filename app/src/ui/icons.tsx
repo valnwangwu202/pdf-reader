@@ -207,3 +207,9 @@ export const IconText = () => (
     <path d="M5 6V4h14v2M12 4v16M9 20h6" />
   </Icon>
 );
+export const IconLock = ({ open }: { open?: boolean }) => (
+  <Icon>
+    <path d="M6 11h12v9H6z" />
+    <path d={open ? "M9 11V7a3 3 0 0 1 6 0" : "M9 11V7a3 3 0 0 1 6 0v4"} />
+  </Icon>
+);

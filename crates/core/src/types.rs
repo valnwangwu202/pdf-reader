@@ -41,6 +41,18 @@ pub struct DocInfo {
     pub has_outline: bool,
     /// True when the document has a form that can be filled in.
     pub has_form: bool,
+    /// True when the file is protected, with or without a password to open it.
+    pub locked: bool,
+}
+
+/// A change to a document's password, made as it is saved.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind", content = "password")]
+pub enum Security {
+    /// Take the protection off; the saved file opens without a password.
+    Remove,
+    /// Protect the saved file with this password, in place of any it had.
+    Set(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

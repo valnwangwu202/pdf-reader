@@ -524,6 +524,16 @@ impl<'a> Document<'a> {
 
     /// Writes the whole document, with every change made so far, to `file`.
     pub fn save(&self, file: File) -> Result<File, ()> {
+        self.save_with(file, false)
+    }
+
+    /// True when the file is protected in any way.
+    pub fn is_locked(&self) -> bool {
+        unsafe { self.lib.FPDF_GetSecurityHandlerRevision(self.handle) >= 0 }
+    }
+
+    /// As `save`; with `unlocked` the copy is written without the file's protection.
+    pub fn save_with(&self, file: File, unlocked: bool) -> Result<File, ()> {
         let mut sink = FileSink {
             base: FPDF_FILEWRITE {
                 version: 1,
@@ -533,13 +543,16 @@ impl<'a> Document<'a> {
             failed: false,
         };
         // SAFETY: `sink` lives across the call and `base` is its first field.
-        let ok = unsafe { self.lib.FPDF_SaveAsCopy(self.handle, &mut sink.base, 0) };
+        let ok = unsafe { self.lib.FPDF_SaveAsCopy(self.handle, &mut sink.base, if unlocked { FPDF_REMOVE_SECURITY } else { 0 }) };
         if ok == 0 || sink.failed {
             return Err(());
         }
         Ok(sink.file)
     }
 }
+
+/// PDFium's save flag for leaving a file's protection out of the copy.
+const FPDF_REMOVE_SECURITY: FPDF_DWORD = 3;
 
 impl Drop for Document<'_> {
     fn drop(&mut self) {

@@ -8,6 +8,7 @@ license.workspace = true
 flate2 = "1.1.11"
 fontdb = "0.24.0"
 lopdf = { version = "0.48", default-features = false }
+getrandom = "0.3"
 pdfium-render = { version = "0.9.8", default-features = false, features = ["pdfium_latest", "thread_safe", "image_latest"] }
 png = "0.18.1"
 serde = { version = "1", features = ["derive"] }

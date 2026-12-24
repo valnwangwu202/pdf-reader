@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { groupOf, loadStyles, saveStyles } from "../annotations/palette";
 import { AnnotationStore } from "../annotations/store";
-import { describeError, isEngineError, type Backend, type DocInfo, type PageEdit } from "../backend";
+import { describeError, isEngineError, type Backend, type DocInfo, type PageEdit, type Security } from "../backend";
+import { LockDialog } from "./LockDialog";
 import { savedPosition, savePosition } from "../lib/storage";
 import { PreviewCache } from "../viewer/previews";
 import { Viewer, type MarkupTool, type Tool, type ToolStyle, type ViewState } from "../viewer/Viewer";
@@ -59,6 +60,10 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
   const [findFocus, setFindFocus] = useState(0);
   const [printOpen, setPrintOpen] = useState(false);
   const [signOpen, setSignOpen] = useState(false);
+  const [lockOpen, setLockOpen] = useState(false);
+  const [lockBusy, setLockBusy] = useState(false);
+  const [locked, setLocked] = useState(doc.locked);
+  useEffect(() => setLocked(doc.locked), [doc]);
   const [signature, setSignature] = useState<Signature | null>(loadSignature);
 
   const callbacks = useRef({ onOpenUrl, onNotice, onDirtyChange, onSaved, onPagesChanged, registerSave });
@@ -166,6 +171,29 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
       }
     },
     [backend, doc, path, store],
+  );
+
+  /** Saves the file with its password set, changed or taken off. */
+  const secure = useCallback(
+    async (security: Security) => {
+      setLockBusy(true);
+      try {
+        await viewer.current?.flushForms();
+        await store.settled();
+        const info = await backend.saveDocument(doc.id, undefined, security);
+        pagesDirty.current = false;
+        store.markSaved();
+        setLocked(info.locked);
+        setLockOpen(false);
+        callbacks.current.onSaved(info);
+        callbacks.current.onNotice(security.kind === "remove" ? "Saved without a password. Anyone can open the file now." : "Saved. The file now asks for the password when it is opened.");
+      } catch (e) {
+        callbacks.current.onNotice(`Could not save: ${describeError(e)}`);
+      } finally {
+        setLockBusy(false);
+      }
+    },
+    [backend, doc, store],
   );
 
   // ---- pages ----------------------------------------------------------------------
@@ -429,7 +457,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
         event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement;
       const key = event.key.toLowerCase();
 
-      if (printOpen || signOpen) return; // a dialog has the keyboard
+      if (printOpen || signOpen || lockOpen) return; // a dialog has the keyboard
       if (mod && key === "s") {
         event.preventDefault();
         if (event.shiftKey || edits.dirty) void save(event.shiftKey);
@@ -501,7 +529,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, findOpen, find, toggleSidebar, copySelection, closeFind, doc, printOpen, signOpen, openPrint, edits.dirty, save, store, fail]);
+  }, [active, findOpen, find, toggleSidebar, copySelection, closeFind, doc, printOpen, signOpen, lockOpen, openPrint, edits.dirty, save, store, fail]);
 
   return (
     <div className="doc" hidden={!active}>
@@ -525,6 +553,8 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
         onWord={() => void saveAsWord()}
         onReadText={scanned ? () => void readText() : undefined}
         reading={reading}
+        locked={locked}
+        onLock={() => setLockOpen(true)}
         redacting={tool === "redact"}
         onRedact={() => {
           const starting = viewer.current?.getTool() !== "redact";
@@ -571,6 +601,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
           onDelete={() => void store.remove(picked.id).catch(fail)}
         />
       )}
+      {lockOpen && <LockDialog locked={locked} busy={lockBusy} onApply={(security) => void secure(security)} onClose={() => setLockOpen(false)} />}
       {signOpen && (
         <SignatureDialog
           saved={signature}

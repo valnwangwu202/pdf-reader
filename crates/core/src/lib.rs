@@ -10,6 +10,7 @@ mod fonts;
 mod geometry;
 mod pdfium;
 mod search;
+mod lock;
 mod spacing;
 mod textedit;
 mod types;

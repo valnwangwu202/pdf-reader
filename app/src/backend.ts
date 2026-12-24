@@ -22,7 +22,12 @@ export interface DocInfo {
   hasOutline: boolean;
   /** True when the document has a form that can be filled in. */
   hasForm: boolean;
+  /** True when the file is protected, with or without a password to open it. */
+  locked: boolean;
 }
+
+/** A change to a document's password, made as it is saved. */
+export type Security = { kind: "remove" } | { kind: "set"; password: string };
 
 export interface Rect {
   x: number;
@@ -283,7 +288,8 @@ export interface Backend {
   removeAnnotation(doc: number, page: number, id: string): Promise<void>;
   setAnnotationContents(doc: number, page: number, id: string, contents: string): Promise<Annotation>;
   /** Saves over the document's own file, or to `path`. */
-  saveDocument(doc: number, path?: string): Promise<DocInfo>;
+  /** Saves the document; with `security`, its password is set, changed or removed on the way. */
+  saveDocument(doc: number, path?: string, security?: Security): Promise<DocInfo>;
   /** Writes the document as an editable Word file (.docx). */
   exportWord(doc: DocInfo, path: string): Promise<void>;
   /** Whether the document seems to be a scan with no text of its own. */
@@ -332,7 +338,7 @@ export const backend: Backend = {
   addAnnotation: (doc, page, draft, id) => invoke("add_annotation", { doc, page, draft, id: id ?? null }),
   removeAnnotation: (doc, page, id) => invoke("remove_annotation", { doc, page, id }),
   setAnnotationContents: (doc, page, id, contents) => invoke("set_annotation_contents", { doc, page, id, contents }),
-  saveDocument: (doc, path) => invoke("save_document", { doc, path: path ?? null }),
+  saveDocument: (doc, path, security) => invoke("save_document", { doc, path: path ?? null, security: security ?? null }),
   looksScanned: (doc) => invoke("looks_scanned", { doc }),
   readScans: (doc, onProgress) => {
     const channel = new Channel<number>();

@@ -139,6 +139,7 @@ enum Request {
     Save {
         doc: DocId,
         path: Option<PathBuf>,
+        security: Option<Security>,
         reply: Reply<DocInfo>,
     },
     EditPages {
@@ -379,6 +380,26 @@ impl Engine {
         self.call(Priority::Interactive, |reply| Request::Save {
             doc,
             path,
+            security: None,
+            reply,
+        })
+    }
+
+    /// As `save`, and changes the document's password on the way: the saved file is
+    /// protected with a new password, or has its protection taken off.
+    pub fn save_secured(&self, doc: DocId, path: Option<PathBuf>, security: Security) -> Result<DocInfo> {
+        if let Security::Set(password) = &security {
+            if password.is_empty() {
+                return Err(Error::BadRequest("type a password first".into()));
+            }
+            if password.len() > crate::lock::LONGEST {
+                return Err(Error::BadRequest("that password is too long; use at most 127 letters".into()));
+            }
+        }
+        self.call(Priority::Interactive, |reply| Request::Save {
+            doc,
+            path,
+            security: Some(security),
             reply,
         })
     }
@@ -1393,8 +1414,8 @@ impl<'a> Worker<'a> {
                     })
                 }));
             }
-            Request::Save { doc, path, reply } => {
-                let _ = reply.send(self.save(doc, path));
+            Request::Save { doc, path, security, reply } => {
+                let _ = reply.send(self.save(doc, path, security));
             }
             Request::FormFields { doc, page, reply } => {
                 let _ = reply.send(self.form_fields(doc, page));
@@ -1506,10 +1527,15 @@ impl<'a> Worker<'a> {
         Ok(info)
     }
 
-    fn save(&mut self, id: DocId, target: Option<PathBuf>) -> Result<DocInfo> {
+    fn save(&mut self, id: DocId, target: Option<PathBuf>, security: Option<Security>) -> Result<DocInfo> {
         let doc = self.docs.get(&id).ok_or(Error::UnknownDocument)?;
         let target = target.unwrap_or_else(|| doc.path.clone());
-        let password = doc.password.clone();
+        // The password the saved file will open with.
+        let password = match &security {
+            None => doc.password.clone(),
+            Some(Security::Remove) => None,
+            Some(Security::Set(password)) => Some(password.clone()),
+        };
         let name = target
             .file_name()
             .ok_or_else(|| Error::BadRequest("the save location is not a file".into()))?;
@@ -1522,7 +1548,7 @@ impl<'a> Worker<'a> {
             name.to_string_lossy(),
             std::process::id()
         ));
-        let checked = self.write_copy(id, doc, &temp, &target);
+        let checked = self.write_copy(id, doc, &temp, &target, security.as_ref());
         if let Err(e) = checked.and_then(|()| std::fs::rename(&temp, &target).map_err(io)) {
             let _ = std::fs::remove_file(&temp);
             return Err(e);
@@ -1538,28 +1564,47 @@ impl<'a> Worker<'a> {
     /// Writes the document as it stands to `temp`, puts back the letter spacing PDFium
     /// drops from changed pages, and reads the result back to be sure it opens with
     /// the same pages. `target` is only used to word errors.
-    fn write_copy(&self, id: DocId, doc: &OpenDoc<'a>, temp: &Path, target: &Path) -> Result<()> {
+    fn write_copy(&self, id: DocId, doc: &OpenDoc<'a>, temp: &Path, target: &Path, security: Option<&Security>) -> Result<()> {
         let io = |e: std::io::Error| Error::Io(format!("{}: {e}", target.display()));
-        let reads_back = |file: &Path| self.load(id, file, doc.password.as_deref()).map(|(_, info)| info.page_count) == Ok(doc.page_count);
+        // A change of password starts from a copy without any protection.
+        let password = if security.is_some() { None } else { doc.password.as_deref() };
+        let reads_back = |file: &Path, password: Option<&str>| self.load(id, file, password).map(|(_, info)| info.page_count) == Ok(doc.page_count);
         std::fs::File::create(temp).map_err(io).and_then(|file| {
-            let file = doc.document.save(file).map_err(|()| Error::Io(format!("{}: could not write the file", target.display())))?;
+            let file = doc
+                .document
+                .save_with(file, security.is_some())
+                .map_err(|()| Error::Io(format!("{}: could not write the file", target.display())))?;
             file.sync_all().map_err(io)
         })?;
         // Read the new file back before it replaces anything: if it does not open with the
         // same pages, the original is left exactly as it was.
-        if !reads_back(temp) {
+        if !reads_back(temp, password) {
             return Err(Error::Engine("the saved file did not read back correctly, so the original was kept".into()));
         }
+        let second = temp.with_extension("second");
         let wanted = doc.wanted_spacing();
         if !wanted.is_empty() {
             // The spacing goes into a second copy, which only takes the first one's
             // place if it too reads back; otherwise the file is kept as PDFium wrote it.
-            if let Ok(Some(spaced)) = spacing::restore(temp, doc.password.as_deref(), &wanted) {
-                let second = temp.with_extension("spaced");
-                let good = std::fs::write(&second, spaced).is_ok() && reads_back(&second) && std::fs::rename(&second, temp).is_ok();
+            if let Ok(Some(spaced)) = spacing::restore(temp, password, &wanted) {
+                let good = std::fs::write(&second, spaced).is_ok() && reads_back(&second, password) && std::fs::rename(&second, temp).is_ok();
                 if !good {
                     let _ = std::fs::remove_file(&second);
                 }
+            }
+        }
+        if let Some(Security::Set(new)) = security {
+            // Unlike the spacing, this step must not be skipped quietly: a file the
+            // user believes is protected has to be protected, or not be written at all.
+            let good = crate::lock::lock(temp, new).is_ok_and(|locked| {
+                std::fs::write(&second, locked).is_ok()
+                    && reads_back(&second, Some(new))
+                    && !reads_back(&second, None)
+                    && std::fs::rename(&second, temp).is_ok()
+            });
+            if !good {
+                let _ = std::fs::remove_file(&second);
+                return Err(Error::Engine("the password could not be put on this file, so it was left as it was".into()));
             }
         }
         Ok(())
@@ -1578,7 +1623,7 @@ impl<'a> Worker<'a> {
         let dir = std::env::temp_dir().join("pdf-reader-working");
         std::fs::create_dir_all(&dir).map_err(|e| Error::Io(e.to_string()))?;
         let copy = dir.join(format!("{}-{}-{}.pdf", std::process::id(), id, NEXT.fetch_add(1, Ordering::Relaxed)));
-        let written = self.write_copy(id, doc, &copy, &doc.path).and_then(|()| self.load(id, &copy, doc.password.as_deref()));
+        let written = self.write_copy(id, doc, &copy, &doc.path, None).and_then(|()| self.load(id, &copy, doc.password.as_deref()));
         match written {
             Ok((mut fresh, _)) => {
                 fresh.path = doc.path.clone();
@@ -2293,6 +2338,7 @@ fn describe(id: DocId, path: &Path, document: &Document) -> Result<DocInfo> {
         can_print: permissions & (PERMISSION_PRINT | PERMISSION_PRINT_HIGH_QUALITY) != 0,
         has_outline: document.first_bookmark().is_some(),
         has_form: document.has_form(),
+        locked: document.is_locked(),
         pages,
     })
 }

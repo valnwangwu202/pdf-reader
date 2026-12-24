@@ -3,6 +3,7 @@ import type { FitMode } from "../lib/layout";
 import {
   IconDown,
   IconBlackOut,
+  IconLock,
   IconEdit,
   IconMinus,
   IconPlus,
@@ -20,6 +21,10 @@ interface Props {
   /** Turn "Edit PDF" on or off. */
   onEdit(): void;
   redacting: boolean;
+  /** True when the file is protected with a password. */
+  locked: boolean;
+  /** Set, change or remove the password. */
+  onLock(): void;
   onRedact(): void;
   /** Set for a scanned document: reads its words so they can be searched and copied. */
   onReadText?: () => void;
@@ -178,6 +183,9 @@ export function Toolbar(props: Props) {
           <span>{props.reading ? `Reading ${props.reading}` : "Read text"}</span>
         </button>
       )}
+      <button className={props.locked ? "tool lock-button locked" : "tool lock-button"} onClick={props.onLock} title={props.locked ? "Protected with a password. Change or remove it" : "Protect with a password"}>
+        <IconLock open={!props.locked} />
+      </button>
       <button
         className="tool word-button"
         onClick={props.onWord}

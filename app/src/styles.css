@@ -1496,3 +1496,27 @@ textarea.field {
     padding: 0 8px;
   }
 }
+
+/* Password dialog */
+.lock-dialog input + input {
+  margin-top: 8px;
+}
+.lock-dialog .lock-warning {
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--muted, #6b6b76);
+}
+.lock-dialog .lock-remove {
+  margin-right: auto;
+}
+.tool.lock-button.locked {
+  color: var(--accent, #c0283a);
+}
+@media (max-width: 1240px) {
+  .tool.edit-button span {
+    display: none;
+  }
+  .tool.edit-button {
+    padding: 0 8px;
+  }
+}
