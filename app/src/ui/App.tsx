@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { backend, describeError, isEngineError, type DocInfo } from "../backend";
-import { addRecentFile, fileName, folderName, recentFiles, removeRecentFile } from "../lib/storage";
+import { addRecentFile, fileName, recentFiles, removeRecentFile } from "../lib/storage";
 import { DocumentTab } from "./DocumentTab";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { IconClose, IconDown, IconOpen, IconPlus, IconUp } from "./icons";
+import { Home } from "./Home";
+import { forgetThumb, makeThumb } from "../lib/thumbs";
+import { IconClose, IconDown, IconHome, IconPlus, IconUp } from "./icons";
 
 interface Tab {
   key: number;
@@ -83,6 +85,8 @@ export function App() {
         setActiveKey(tab.key);
         setRecent(addRecentFile(doc.path));
         setPassword(null);
+        // A picture of the first page, for this file's tile on the Home screen.
+        window.setTimeout(() => void makeThumb(backend, doc), 1500);
       } catch (e) {
         if (isEngineError(e) && e.kind === "passwordRequired") {
           setPassword({ path, wrong: withPassword !== undefined });
@@ -186,10 +190,16 @@ export function App() {
 
   // Files passed at launch, opened from Explorer while running, or dropped on the window.
   useEffect(() => {
-    void backend.takePendingFiles().then(async (paths) => {
-      for (const path of paths) await openPath(path);
-    });
-    const unlistenOpen = listen<string[]>("open-files", async (event) => {
+    // A window made by pulling a tab out is told its file in its address; the first
+    // window takes the files the app was started with.
+    const asked = new URLSearchParams(window.location.search).get("open");
+    if (asked) void openPath(asked);
+    else if (getCurrentWindow().label === "main") {
+      void backend.takePendingFiles().then(async (paths) => {
+        for (const path of paths) await openPath(path);
+      });
+    }
+    const unlistenOpen = getCurrentWebviewWindow().listen<string[]>("open-files", async (event) => {
       for (const path of event.payload) await openPath(path);
     });
     const unlistenDrop = getCurrentWebview().onDragDropEvent(async (event) => {
@@ -209,6 +219,74 @@ export function App() {
       void unlistenDrop.then((off) => off());
     };
   }, [openPath, showNotice]);
+
+  // ---- moving tabs --------------------------------------------------------------
+
+  const [dragKey, setDragKey] = useState<number | null>(null);
+  /** Pulls a tab out into a window of its own, after its changes are settled. */
+  const tearOff = useCallback(
+    async (key: number) => {
+      const tab = tabsRef.current.find((t) => t.key === key);
+      if (!tab) return;
+      if (!(await settleTab(key))) return;
+      try {
+        await backend.newWindow(tab.path);
+        removeTab(key);
+      } catch (e) {
+        showNotice(`Could not open a new window: ${describeError(e)}`);
+      }
+    },
+    [removeTab, settleTab, showNotice],
+  );
+  /** Press and hold a tab, then slide it along the row to move it, or away from the
+   *  row to give it a window of its own. */
+  const beginTabDrag = useCallback(
+    (down: React.PointerEvent<HTMLDivElement>, key: number) => {
+      if (down.button !== 0) return;
+      const bar = down.currentTarget.parentElement!;
+      const startX = down.clientX;
+      const startY = down.clientY;
+      let dragging = false;
+      let away = false;
+      const onMove = (event: PointerEvent) => {
+        if (!dragging && Math.hypot(event.clientX - startX, event.clientY - startY) < 6) return;
+        if (!dragging) {
+          dragging = true;
+          setDragKey(key);
+          setActiveKey(key);
+        }
+        const rect = bar.getBoundingClientRect();
+        away = event.clientY > rect.bottom + 40 || event.clientY < rect.top - 20 || event.clientX < -20 || event.clientX > window.innerWidth + 20;
+        bar.classList.toggle("tearing", away);
+        if (away) return;
+        // The tab takes the place of whichever tab the pointer is over.
+        const others = [...bar.querySelectorAll<HTMLElement>(".tab")];
+        const over = others.findIndex((el) => {
+          const r = el.getBoundingClientRect();
+          return event.clientX >= r.left && event.clientX < r.right;
+        });
+        const list = tabsRef.current;
+        const from = list.findIndex((t) => t.key === key);
+        if (over < 0 || from < 0 || over === from) return;
+        const next = [...list];
+        next.splice(over, 0, next.splice(from, 1)[0]!);
+        tabsRef.current = next;
+        setTabs(next);
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        bar.classList.remove("tearing");
+        setDragKey(null);
+        if (dragging && away) void tearOff(key);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [tearOff],
+  );
 
   const active = tabs.find((t) => t.key === activeKey) ?? null;
 
@@ -248,21 +326,27 @@ export function App() {
   return (
     <div className="app" onContextMenu={(e) => e.preventDefault()}>
       <div className="tabbar" role="tablist">
+        <button className={activeKey === null ? "tab-new home-button active" : "tab-new home-button"} onClick={() => setActiveKey(null)} title="Home: recent and suggested files">
+          <IconHome />
+        </button>
         {tabs.map((tab) => (
           <div
             key={tab.key}
             role="tab"
+            data-key={tab.key}
             aria-selected={tab.key === activeKey}
-            className={tab.key === activeKey ? "tab active" : "tab"}
+            className={`tab${tab.key === activeKey ? " active" : ""}${dragKey === tab.key ? " dragging" : ""}`}
             title={tab.dirty ? `${tab.path} (unsaved changes)` : tab.path}
             onClick={() => setActiveKey(tab.key)}
             onAuxClick={(e) => e.button === 1 && void closeTab(tab.key)}
+            onPointerDown={(e) => beginTabDrag(e, tab.key)}
           >
             {tab.dirty && <span className="tab-dirty" aria-label="Unsaved changes" />}
             <span className="tab-title">{fileName(tab.path)}</span>
             <button
               className="tab-close"
               aria-label={`Close ${fileName(tab.path)}`}
+              onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 void closeTab(tab.key);
@@ -312,25 +396,18 @@ export function App() {
             />
           </ErrorBoundary>
         ))}
-        {tabs.length === 0 && (
-          <div className="welcome">
-            <h1>PDF Reader</h1>
-            <p>Open a PDF to get started, or drop one anywhere on this window.</p>
-            <button className="primary" onClick={() => void chooseFiles()}>
-              <IconOpen /> Open a PDF
-            </button>
-            {recent.length > 0 && (
-              <div className="recent">
-                <h2>Recent</h2>
-                {recent.map((path) => (
-                  <button key={path} className="recent-item" onClick={() => void openPath(path)} title={path}>
-                    <span className="recent-name">{fileName(path)}</span>
-                    <span className="recent-folder">{folderName(path)}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+        {activeKey === null && (
+          <Home
+            backend={backend}
+            recent={recent}
+            open={tabs.map((t) => t.path)}
+            onOpen={(path) => void openPath(path)}
+            onChoose={() => void chooseFiles()}
+            onRemove={(path) => {
+              forgetThumb(path);
+              setRecent(removeRecentFile(path));
+            }}
+          />
         )}
       </div>
 

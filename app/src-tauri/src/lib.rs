@@ -23,12 +23,19 @@ pub fn run() {
         // Opening a second PDF from Explorer hands the path to the window that is already open.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             let files = startup::pdf_paths(&args, Some(&cwd));
-            if let Some(window) = app.get_webview_window("main") {
+            // The window in use takes the file; with none in front, any window does.
+            let windows = app.webview_windows();
+            let front = windows
+                .values()
+                .find(|w| w.is_focused().unwrap_or(false))
+                .or_else(|| windows.get("main"))
+                .or_else(|| windows.values().next());
+            if let Some(window) = front {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
-            }
-            if !files.is_empty() {
-                let _ = app.emit("open-files", files);
+                if !files.is_empty() {
+                    let _ = app.emit_to(window.label(), "open-files", files);
+                }
             }
         }))
         .plugin(tauri_plugin_dialog::init())
@@ -46,6 +53,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::take_pending_files,
+            commands::new_window,
+            commands::suggested_files,
             commands::open_document,
             commands::close_document,
             commands::render_tile,

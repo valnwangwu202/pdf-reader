@@ -129,6 +129,16 @@ export class App {
     await call("DELETE", `/session/${this.session}/actions`);
   }
 
+  /** The app's windows, as handles to pass to switchTo. */
+  async windows() {
+    return call("GET", `/session/${this.session}/window/handles`);
+  }
+
+  /** Makes later calls act on this window. */
+  async switchTo(handle) {
+    await call("POST", `/session/${this.session}/window`, { handle });
+  }
+
   /** Makes the window this size, in pixels. */
   async resize(width, height) {
     await call("POST", `/session/${this.session}/window/rect`, { width, height });

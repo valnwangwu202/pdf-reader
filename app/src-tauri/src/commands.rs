@@ -44,6 +44,75 @@ pub fn take_pending_files(state: State<'_, AppState>) -> Vec<String> {
     std::mem::take(&mut *state.pending_files.lock().unwrap())
 }
 
+/// Opens another window of the app, showing `path` if one is given.
+#[tauri::command]
+pub async fn new_window(app: tauri::AppHandle, path: Option<String>) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(2);
+    let label = format!("window-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    // The file travels in the address, percent-encoded, and the new window opens it.
+    let mut address = String::from("index.html");
+    if let Some(path) = path {
+        address.push_str("?open=");
+        for byte in path.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                address.push(byte as char);
+            } else {
+                address.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(address.into()))
+        .title("PDF Reader")
+        .inner_size(1200.0, 850.0)
+        .min_inner_size(480.0, 360.0)
+        .build()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// A PDF on this computer that has not been opened here yet.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Suggested {
+    path: String,
+    /// When it was last changed, in milliseconds since 1970.
+    modified: u64,
+}
+
+/// The newest PDFs in the folders where they usually arrive: Downloads, Documents and
+/// the Desktop. Nothing is opened or read; only names and dates are looked at.
+#[tauri::command]
+pub async fn suggested_files(app: tauri::AppHandle) -> Vec<Suggested> {
+    use tauri::Manager;
+    let paths = app.path();
+    let folders: Vec<std::path::PathBuf> = [paths.download_dir(), paths.document_dir(), paths.desktop_dir()].into_iter().flatten().collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut found: Vec<Suggested> = Vec::new();
+        for folder in folders {
+            let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+            for entry in entries.flatten().take(5000) {
+                let path = entry.path();
+                if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else { continue };
+                if !meta.is_file() {
+                    continue;
+                }
+                let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+                found.push(Suggested { path: path.display().to_string(), modified });
+            }
+        }
+        found.sort_by(|a, b| b.modified.cmp(&a.modified));
+        found.dedup_by(|a, b| a.path == b.path);
+        found.truncate(24);
+        found
+    })
+    .await
+    .unwrap_or_default()
+}
+
 #[tauri::command]
 pub async fn open_document(
     state: State<'_, AppState>,

@@ -264,6 +264,10 @@ export interface Redacted {
 
 export interface Backend {
   takePendingFiles(): Promise<string[]>;
+  /** Opens another window of the app, showing `path` if given. */
+  newWindow(path?: string): Promise<void>;
+  /** The newest PDFs in Downloads, Documents and the Desktop. */
+  suggestedFiles(): Promise<{ path: string; modified: number }[]>;
   openDocument(path: string, password?: string): Promise<DocInfo>;
   closeDocument(doc: number): Promise<void>;
   renderTile(request: TileRequest, background: boolean, ticket: number): Promise<ArrayBuffer>;
@@ -316,6 +320,8 @@ export interface Backend {
 
 export const backend: Backend = {
   takePendingFiles: () => invoke("take_pending_files"),
+  newWindow: (path) => invoke("new_window", { path: path ?? null }),
+  suggestedFiles: () => invoke("suggested_files"),
   openDocument: (path, password) => invoke("open_document", { path, password: password ?? null }),
   closeDocument: (doc) => invoke("close_document", { doc }),
   renderTile: (request, background, ticket) => invoke("render_tile", { request, background, ticket }),

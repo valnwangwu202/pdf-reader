@@ -1651,3 +1651,107 @@ textarea.field {
     padding: 0 6px;
   }
 }
+
+/* ---- home: tiles of recent and suggested files ------------------------------- */
+
+.tab-new.home-button.active {
+  background: var(--active);
+}
+.home .recent {
+  width: min(980px, 100%);
+}
+.tiles-note {
+  margin: 0 0 10px 10px !important;
+  font-size: 12px;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+.tile {
+  position: relative;
+  min-width: 0;
+}
+.tile .recent-item {
+  height: 100%;
+  padding: 8px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.tile .recent-item:hover {
+  background: var(--hover);
+}
+.tile-picture {
+  display: grid;
+  place-items: center;
+  height: 150px;
+  margin-bottom: 6px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.tile-picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+.tile .recent-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tile-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  opacity: 0;
+}
+.tile-remove svg {
+  width: 12px;
+  height: 12px;
+}
+.tile:hover .tile-remove,
+.tile-remove:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .tile-remove {
+    opacity: 1;
+  }
+}
+
+/* ---- moving tabs ------------------------------------------------------------- */
+
+.tab {
+  touch-action: none;
+}
+.tab.dragging {
+  cursor: grabbing;
+  outline: 1.5px solid var(--accent);
+  outline-offset: -2px;
+}
+.tabbar.tearing .tab.dragging {
+  opacity: 0.45;
+}
+.tile-picture img {
+  display: block;
+  grid-area: 1 / 1;
+  align-self: stretch;
+  justify-self: stretch;
+  min-height: 0;
+}
+.tile-picture {
+  grid-template: 150px / 100%;
+}
