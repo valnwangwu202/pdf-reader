@@ -17,6 +17,11 @@ fn main() {
             Ok(info) => {
                 let target = out.join(path.file_stem().unwrap()).with_extension("docx");
                 let title = info.title.clone().unwrap_or_default();
+                // A scan has its words read off the pages first, as the app does.
+                if engine.looks_scanned(info.id).unwrap_or(false) {
+                    let read = pdf_core::ocr::run(&engine, info.id, info.page_count, &CancelToken::new(), |_| {});
+                    println!("{file}: scanned, {read:?}");
+                }
                 let result = convert::export_docx(
                     &engine,
                     info.id,

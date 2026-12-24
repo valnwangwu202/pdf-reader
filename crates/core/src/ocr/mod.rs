@@ -71,7 +71,7 @@ pub fn recognise(image: &GrayImage) -> Result<Vec<Line>> {
 /// Turns what was found in the picture into lines to set on the page. `scale` is
 /// pixels per point.
 pub fn to_hidden(lines: &[Line], scale: f32) -> Vec<HiddenLine> {
-    lines
+    let mut out: Vec<HiddenLine> = lines
         .iter()
         .filter(|line| !line.words.is_empty())
         .map(|line| {
@@ -86,7 +86,23 @@ pub fn to_hidden(lines: &[Line], scale: f32) -> Vec<HiddenLine> {
                 words: line.words.iter().map(|w| (w.text.clone(), w.x / scale, w.w / scale)).collect(),
             }
         })
-        .collect()
+        .collect();
+    // A line with no tall letters or no tails measures shorter than its neighbours
+    // though the type is the same. Lines near the page's usual size are given that
+    // size, so a paragraph reads as one size from top to bottom.
+    let mut sizes: Vec<f32> = out.iter().map(|l| l.size).collect();
+    sizes.sort_by(f32::total_cmp);
+    if let Some(usual) = sizes.get(sizes.len() / 2).copied() {
+        for line in &mut out {
+            if line.size > usual * 0.7 && line.size < usual * 1.2 {
+                let bottom = line.baseline + line.size * 0.22;
+                // A short line is short at the top or the bottom; its foot is the better guide.
+                line.baseline = if line.size < usual { bottom - (line.size * 0.22).min(usual * 0.22) } else { bottom - usual * 0.22 };
+                line.size = usual;
+            }
+        }
+    }
+    out
 }
 
 /// Reads every scanned page of a document and sets its words on it, invisibly.
@@ -131,5 +147,16 @@ mod tests {
         assert!(line.baseline < bottom && line.baseline > bottom - line.size * 0.3, "tails hang below the baseline");
         assert_eq!(line.words[0], ("Hello".to_owned(), 72.0, 36.0));
         assert_eq!(line.words[1].0, "pig");
+    }
+
+    #[test]
+    fn lines_of_one_paragraph_come_out_one_size() {
+        let line = |y: f32, h: f32| Line { words: vec![Word { text: "words".into(), x: 100.0, y, w: 200.0, h }] };
+        // Body lines measure a little differently; a heading is plainly larger.
+        let lines = vec![line(100.0, 90.0), line(300.0, 46.0), line(360.0, 42.0), line(420.0, 47.0), line(480.0, 38.0), line(540.0, 46.0)];
+        let hidden = to_hidden(&lines, 300.0 / 72.0);
+        let body: Vec<f32> = hidden[1..].iter().map(|l| l.size).collect();
+        assert!(body.iter().all(|s| *s == body[0]), "{body:?}");
+        assert!(hidden[0].size > body[0] * 1.5, "the heading keeps its size");
     }
 }
