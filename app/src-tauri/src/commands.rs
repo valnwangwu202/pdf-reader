@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use pdf_core::{
-    Annotation, AnnotationDraft, CancelToken, DocId, DocInfo, Error, LinkInfo, OutlineItem, PageText, Priority, SearchHit,
-    SearchOptions, TileRequest,
+    Annotation, AnnotationDraft, CancelToken, DocId, DocInfo, Error, LinkInfo, OutlineItem,
+    PageEdit, PageText, Priority, SearchHit, SearchOptions, TileRequest,
 };
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
@@ -16,7 +16,9 @@ use crate::AppState;
 type CmdResult<T> = Result<T, Error>;
 
 /// Runs blocking engine work off the async runtime's core threads.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> CmdResult<T> + Send + 'static) -> CmdResult<T> {
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> CmdResult<T> + Send + 'static,
+) -> CmdResult<T> {
     tauri::async_runtime::spawn_blocking(work)
         .await
         .map_err(|e| Error::Engine(format!("background task failed: {e}")))?
@@ -42,7 +44,11 @@ pub fn take_pending_files(state: State<'_, AppState>) -> Vec<String> {
 }
 
 #[tauri::command]
-pub async fn open_document(state: State<'_, AppState>, path: String, password: Option<String>) -> CmdResult<DocInfo> {
+pub async fn open_document(
+    state: State<'_, AppState>,
+    path: String,
+    password: Option<String>,
+) -> CmdResult<DocInfo> {
     let engine = state.engine.clone();
     blocking(move || engine.open(path, password)).await
 }
@@ -63,7 +69,11 @@ pub async fn render_tile(
 ) -> CmdResult<Response> {
     let engine = state.engine.clone();
     let token = register(&state, ticket);
-    let priority = if background { Priority::Background } else { Priority::Visible };
+    let priority = if background {
+        Priority::Background
+    } else {
+        Priority::Visible
+    };
     let result = blocking(move || engine.render_tile(request, priority, token)).await;
     release(&state, ticket);
     result.map(|tile| Response::new(tile.rgba))
@@ -81,13 +91,21 @@ pub fn cancel(state: State<'_, AppState>, tickets: Vec<u64>) {
 }
 
 #[tauri::command]
-pub async fn page_text(state: State<'_, AppState>, doc: DocId, page: u32) -> CmdResult<Arc<PageText>> {
+pub async fn page_text(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+) -> CmdResult<Arc<PageText>> {
     let engine = state.engine.clone();
     blocking(move || engine.page_text(doc, page)).await
 }
 
 #[tauri::command]
-pub async fn page_links(state: State<'_, AppState>, doc: DocId, page: u32) -> CmdResult<Vec<LinkInfo>> {
+pub async fn page_links(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+) -> CmdResult<Vec<LinkInfo>> {
     let engine = state.engine.clone();
     blocking(move || engine.page_links(doc, page)).await
 }
@@ -99,19 +117,32 @@ pub async fn outline(state: State<'_, AppState>, doc: DocId) -> CmdResult<Vec<Ou
 }
 
 #[tauri::command]
-pub async fn view_y(state: State<'_, AppState>, doc: DocId, page: u32, user_y: f32) -> CmdResult<f32> {
+pub async fn view_y(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+    user_y: f32,
+) -> CmdResult<f32> {
     let engine = state.engine.clone();
     blocking(move || engine.view_y(doc, page, user_y)).await
 }
 
 #[tauri::command]
-pub async fn page_label(state: State<'_, AppState>, doc: DocId, page: u32) -> CmdResult<Option<String>> {
+pub async fn page_label(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+) -> CmdResult<Option<String>> {
     let engine = state.engine.clone();
     blocking(move || engine.page_label(doc, page)).await
 }
 
 #[tauri::command]
-pub async fn annotations(state: State<'_, AppState>, doc: DocId, page: u32) -> CmdResult<Vec<Annotation>> {
+pub async fn annotations(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+) -> CmdResult<Vec<Annotation>> {
     let engine = state.engine.clone();
     blocking(move || engine.annotations(doc, page)).await
 }
@@ -130,7 +161,12 @@ pub async fn add_annotation(
 }
 
 #[tauri::command]
-pub async fn remove_annotation(state: State<'_, AppState>, doc: DocId, page: u32, id: String) -> CmdResult<()> {
+pub async fn remove_annotation(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+    id: String,
+) -> CmdResult<()> {
     let engine = state.engine.clone();
     blocking(move || engine.remove_annotation(doc, page, &id)).await
 }
@@ -149,9 +185,36 @@ pub async fn set_annotation_contents(
 
 /// Saves the document over its own file, or to `path` for "Save As".
 #[tauri::command]
-pub async fn save_document(state: State<'_, AppState>, doc: DocId, path: Option<String>) -> CmdResult<DocInfo> {
+pub async fn save_document(
+    state: State<'_, AppState>,
+    doc: DocId,
+    path: Option<String>,
+) -> CmdResult<DocInfo> {
     let engine = state.engine.clone();
     blocking(move || engine.save(doc, path.map(Into::into))).await
+}
+
+/// Rotates, deletes, reorders or inserts pages. Nothing is written until the document is saved.
+#[tauri::command]
+pub async fn edit_pages(
+    state: State<'_, AppState>,
+    doc: DocId,
+    edit: PageEdit,
+) -> CmdResult<DocInfo> {
+    let engine = state.engine.clone();
+    blocking(move || engine.edit_pages(doc, edit)).await
+}
+
+/// Writes the chosen pages to a new PDF.
+#[tauri::command]
+pub async fn extract_pages(
+    state: State<'_, AppState>,
+    doc: DocId,
+    pages: Vec<u32>,
+    path: String,
+) -> CmdResult<()> {
+    let engine = state.engine.clone();
+    blocking(move || engine.extract_pages(doc, pages, path)).await
 }
 
 #[derive(Clone, Serialize)]
@@ -194,7 +257,9 @@ pub async fn search(
                 Err(e) => return Err(e),
             }
             if step % 16 == 15 || step + 1 == page_count {
-                let _ = on_event.send(SearchEvent::Progress { pages_done: step + 1 });
+                let _ = on_event.send(SearchEvent::Progress {
+                    pages_done: step + 1,
+                });
             }
         }
         Ok(true)

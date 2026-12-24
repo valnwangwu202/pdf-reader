@@ -59,22 +59,94 @@ pub enum Priority {
 type Reply<T> = Sender<Result<T>>;
 
 enum Request {
-    Open { path: PathBuf, password: Option<String>, reply: Reply<DocInfo> },
-    Close { doc: DocId, reply: Reply<()> },
-    Tile { req: TileRequest, cancel: CancelToken, reply: Reply<Tile> },
-    Text { doc: DocId, page: u32, reply: Reply<Arc<PageText>> },
-    Links { doc: DocId, page: u32, reply: Reply<Vec<LinkInfo>> },
-    Outline { doc: DocId, reply: Reply<Vec<OutlineItem>> },
-    Search { doc: DocId, page: u32, query: String, options: SearchOptions, cancel: CancelToken, reply: Reply<Vec<SearchHit>> },
-    ViewY { doc: DocId, page: u32, user_y: f32, reply: Reply<f32> },
-    PageLabel { doc: DocId, page: u32, reply: Reply<Option<String>> },
-    Annotations { doc: DocId, page: u32, reply: Reply<Vec<Annotation>> },
-    AddAnnotation { doc: DocId, page: u32, draft: AnnotationDraft, id: Option<String>, reply: Reply<Annotation> },
-    RemoveAnnotation { doc: DocId, page: u32, id: String, reply: Reply<()> },
-    SetAnnotationContents { doc: DocId, page: u32, id: String, contents: String, reply: Reply<Annotation> },
-    Save { doc: DocId, path: Option<PathBuf>, reply: Reply<DocInfo> },
-    EditPages { doc: DocId, edit: PageEdit, reply: Reply<DocInfo> },
-    ExtractPages { doc: DocId, pages: Vec<u32>, path: PathBuf, reply: Reply<()> },
+    Open {
+        path: PathBuf,
+        password: Option<String>,
+        reply: Reply<DocInfo>,
+    },
+    Close {
+        doc: DocId,
+        reply: Reply<()>,
+    },
+    Tile {
+        req: TileRequest,
+        cancel: CancelToken,
+        reply: Reply<Tile>,
+    },
+    Text {
+        doc: DocId,
+        page: u32,
+        reply: Reply<Arc<PageText>>,
+    },
+    Links {
+        doc: DocId,
+        page: u32,
+        reply: Reply<Vec<LinkInfo>>,
+    },
+    Outline {
+        doc: DocId,
+        reply: Reply<Vec<OutlineItem>>,
+    },
+    Search {
+        doc: DocId,
+        page: u32,
+        query: String,
+        options: SearchOptions,
+        cancel: CancelToken,
+        reply: Reply<Vec<SearchHit>>,
+    },
+    ViewY {
+        doc: DocId,
+        page: u32,
+        user_y: f32,
+        reply: Reply<f32>,
+    },
+    PageLabel {
+        doc: DocId,
+        page: u32,
+        reply: Reply<Option<String>>,
+    },
+    Annotations {
+        doc: DocId,
+        page: u32,
+        reply: Reply<Vec<Annotation>>,
+    },
+    AddAnnotation {
+        doc: DocId,
+        page: u32,
+        draft: AnnotationDraft,
+        id: Option<String>,
+        reply: Reply<Annotation>,
+    },
+    RemoveAnnotation {
+        doc: DocId,
+        page: u32,
+        id: String,
+        reply: Reply<()>,
+    },
+    SetAnnotationContents {
+        doc: DocId,
+        page: u32,
+        id: String,
+        contents: String,
+        reply: Reply<Annotation>,
+    },
+    Save {
+        doc: DocId,
+        path: Option<PathBuf>,
+        reply: Reply<DocInfo>,
+    },
+    EditPages {
+        doc: DocId,
+        edit: PageEdit,
+        reply: Reply<DocInfo>,
+    },
+    ExtractPages {
+        doc: DocId,
+        pages: Vec<u32>,
+        path: PathBuf,
+        reply: Reply<()>,
+    },
 }
 
 struct Job {
@@ -125,7 +197,10 @@ impl Engine {
     fn call<T>(&self, priority: Priority, make: impl FnOnce(Reply<T>) -> Request) -> Result<T> {
         let (reply, rx) = mpsc::channel();
         self.tx
-            .send(Job { priority, request: make(reply) })
+            .send(Job {
+                priority,
+                request: make(reply),
+            })
             .map_err(|_| Error::EngineUnavailable("engine thread has stopped".into()))?;
         rx.recv()
             .map_err(|_| Error::EngineUnavailable("engine thread has stopped".into()))?
@@ -133,23 +208,40 @@ impl Engine {
 
     pub fn open(&self, path: impl Into<PathBuf>, password: Option<String>) -> Result<DocInfo> {
         let path = path.into();
-        self.call(Priority::Interactive, |reply| Request::Open { path, password, reply })
+        self.call(Priority::Interactive, |reply| Request::Open {
+            path,
+            password,
+            reply,
+        })
     }
 
     pub fn close(&self, doc: DocId) -> Result<()> {
         self.call(Priority::Interactive, |reply| Request::Close { doc, reply })
     }
 
-    pub fn render_tile(&self, req: TileRequest, priority: Priority, cancel: CancelToken) -> Result<Tile> {
+    pub fn render_tile(
+        &self,
+        req: TileRequest,
+        priority: Priority,
+        cancel: CancelToken,
+    ) -> Result<Tile> {
         self.call(priority, |reply| Request::Tile { req, cancel, reply })
     }
 
     pub fn page_text(&self, doc: DocId, page: u32) -> Result<Arc<PageText>> {
-        self.call(Priority::Visible, |reply| Request::Text { doc, page, reply })
+        self.call(Priority::Visible, |reply| Request::Text {
+            doc,
+            page,
+            reply,
+        })
     }
 
     pub fn page_links(&self, doc: DocId, page: u32) -> Result<Vec<LinkInfo>> {
-        self.call(Priority::Visible, |reply| Request::Links { doc, page, reply })
+        self.call(Priority::Visible, |reply| Request::Links {
+            doc,
+            page,
+            reply,
+        })
     }
 
     pub fn outline(&self, doc: DocId) -> Result<Vec<OutlineItem>> {
@@ -158,57 +250,133 @@ impl Engine {
 
     /// Searches a single page. Callers walk the pages themselves so that a long search
     /// never blocks drawing and can be abandoned between pages.
-    pub fn search_page(&self, doc: DocId, page: u32, query: &str, options: SearchOptions, cancel: CancelToken) -> Result<Vec<SearchHit>> {
+    pub fn search_page(
+        &self,
+        doc: DocId,
+        page: u32,
+        query: &str,
+        options: SearchOptions,
+        cancel: CancelToken,
+    ) -> Result<Vec<SearchHit>> {
         let query = query.to_owned();
-        self.call(Priority::Background, |reply| Request::Search { doc, page, query, options, cancel, reply })
+        self.call(Priority::Background, |reply| Request::Search {
+            doc,
+            page,
+            query,
+            options,
+            cancel,
+            reply,
+        })
     }
 
     /// Converts a vertical position in raw PDF coordinates (as stored in bookmarks) to view space.
     pub fn view_y(&self, doc: DocId, page: u32, user_y: f32) -> Result<f32> {
-        self.call(Priority::Interactive, |reply| Request::ViewY { doc, page, user_y, reply })
+        self.call(Priority::Interactive, |reply| Request::ViewY {
+            doc,
+            page,
+            user_y,
+            reply,
+        })
     }
 
     pub fn page_label(&self, doc: DocId, page: u32) -> Result<Option<String>> {
-        self.call(Priority::Background, |reply| Request::PageLabel { doc, page, reply })
+        self.call(Priority::Background, |reply| Request::PageLabel {
+            doc,
+            page,
+            reply,
+        })
     }
 
     /// The annotations on a page that the app can show in its comments list and edit.
     pub fn annotations(&self, doc: DocId, page: u32) -> Result<Vec<Annotation>> {
-        self.call(Priority::Visible, |reply| Request::Annotations { doc, page, reply })
+        self.call(Priority::Visible, |reply| Request::Annotations {
+            doc,
+            page,
+            reply,
+        })
     }
 
     /// Adds an annotation. Pass the id of a removed annotation to bring it back under
     /// the same id (for undo, or for changing its look); otherwise a new id is made.
-    pub fn add_annotation(&self, doc: DocId, page: u32, draft: AnnotationDraft, id: Option<String>) -> Result<Annotation> {
-        self.call(Priority::Interactive, |reply| Request::AddAnnotation { doc, page, draft, id, reply })
+    pub fn add_annotation(
+        &self,
+        doc: DocId,
+        page: u32,
+        draft: AnnotationDraft,
+        id: Option<String>,
+    ) -> Result<Annotation> {
+        self.call(Priority::Interactive, |reply| Request::AddAnnotation {
+            doc,
+            page,
+            draft,
+            id,
+            reply,
+        })
     }
 
     pub fn remove_annotation(&self, doc: DocId, page: u32, id: &str) -> Result<()> {
         let id = id.to_owned();
-        self.call(Priority::Interactive, |reply| Request::RemoveAnnotation { doc, page, id, reply })
+        self.call(Priority::Interactive, |reply| Request::RemoveAnnotation {
+            doc,
+            page,
+            id,
+            reply,
+        })
     }
 
-    pub fn set_annotation_contents(&self, doc: DocId, page: u32, id: &str, contents: &str) -> Result<Annotation> {
+    pub fn set_annotation_contents(
+        &self,
+        doc: DocId,
+        page: u32,
+        id: &str,
+        contents: &str,
+    ) -> Result<Annotation> {
         let (id, contents) = (id.to_owned(), contents.to_owned());
-        self.call(Priority::Interactive, |reply| Request::SetAnnotationContents { doc, page, id, contents, reply })
+        self.call(Priority::Interactive, |reply| {
+            Request::SetAnnotationContents {
+                doc,
+                page,
+                id,
+                contents,
+                reply,
+            }
+        })
     }
 
     /// Writes the document with all changes to `path`, or over the file it was opened
     /// from when `path` is `None`. The document stays open under the same id.
     pub fn save(&self, doc: DocId, path: Option<PathBuf>) -> Result<DocInfo> {
-        self.call(Priority::Interactive, |reply| Request::Save { doc, path, reply })
+        self.call(Priority::Interactive, |reply| Request::Save {
+            doc,
+            path,
+            reply,
+        })
     }
 
     /// Rotates, deletes, reorders or inserts pages, and returns the document's new shape.
     /// Nothing is written to disk until `save`.
     pub fn edit_pages(&self, doc: DocId, edit: PageEdit) -> Result<DocInfo> {
-        self.call(Priority::Interactive, |reply| Request::EditPages { doc, edit, reply })
+        self.call(Priority::Interactive, |reply| Request::EditPages {
+            doc,
+            edit,
+            reply,
+        })
     }
 
     /// Writes the chosen pages, in the order given, to a new PDF at `path`.
-    pub fn extract_pages(&self, doc: DocId, pages: Vec<u32>, path: impl Into<PathBuf>) -> Result<()> {
+    pub fn extract_pages(
+        &self,
+        doc: DocId,
+        pages: Vec<u32>,
+        path: impl Into<PathBuf>,
+    ) -> Result<()> {
         let path = path.into();
-        self.call(Priority::Interactive, |reply| Request::ExtractPages { doc, pages, path, reply })
+        self.call(Priority::Interactive, |reply| Request::ExtractPages {
+            doc,
+            pages,
+            path,
+            reply,
+        })
     }
 }
 
@@ -238,9 +406,16 @@ impl<'a> OpenDoc<'a> {
             let hit = self.pages.remove(pos).unwrap();
             self.pages.push_front(hit);
         } else {
-            let page = self.document.load_page(index).ok_or_else(|| Error::Engine(format!("page {} could not be read", index + 1)))?;
+            let page = self
+                .document
+                .load_page(index)
+                .ok_or_else(|| Error::Engine(format!("page {} could not be read", index + 1)))?;
             let geometry = PageGeometry::of(&page);
-            self.pages.push_front(LoadedPage { index, page, geometry });
+            self.pages.push_front(LoadedPage {
+                index,
+                page,
+                geometry,
+            });
             self.pages.truncate(PAGE_CACHE);
         }
         Ok(self.pages.front().unwrap())
@@ -266,7 +441,11 @@ struct Worker<'a> {
 
 impl<'a> Worker<'a> {
     fn new(lib: Lib<'a>) -> Self {
-        Worker { lib, docs: HashMap::new(), next_id: 1 }
+        Worker {
+            lib,
+            docs: HashMap::new(),
+            next_id: 1,
+        }
     }
 
     fn run(mut self, rx: Receiver<Job>) {
@@ -297,7 +476,11 @@ impl<'a> Worker<'a> {
 
     fn handle(&mut self, request: Request) {
         match request {
-            Request::Open { path, password, reply } => {
+            Request::Open {
+                path,
+                password,
+                reply,
+            } => {
                 let _ = reply.send(self.open(&path, password.as_deref()));
             }
             Request::Close { doc, reply } => {
@@ -305,7 +488,11 @@ impl<'a> Worker<'a> {
                 let _ = reply.send(Ok(()));
             }
             Request::Tile { req, cancel, reply } => {
-                let result = if cancel.is_cancelled() { Err(Error::Cancelled) } else { self.tile(req) };
+                let result = if cancel.is_cancelled() {
+                    Err(Error::Cancelled)
+                } else {
+                    self.tile(req)
+                };
                 let _ = reply.send(result);
             }
             Request::Text { doc, page, reply } => {
@@ -317,23 +504,46 @@ impl<'a> Worker<'a> {
             Request::Outline { doc, reply } => {
                 let _ = reply.send(self.doc(doc).map(|d| outline(&d.document)));
             }
-            Request::Search { doc, page, query, options, cancel, reply } => {
+            Request::Search {
+                doc,
+                page,
+                query,
+                options,
+                cancel,
+                reply,
+            } => {
                 let result = if cancel.is_cancelled() {
                     Err(Error::Cancelled)
                 } else {
-                    self.doc(doc).and_then(|d| search_page(d, page, &query, options))
+                    self.doc(doc)
+                        .and_then(|d| search_page(d, page, &query, options))
                 };
                 let _ = reply.send(result);
             }
-            Request::ViewY { doc, page, user_y, reply } => {
+            Request::ViewY {
+                doc,
+                page,
+                user_y,
+                reply,
+            } => {
                 let _ = reply.send(
-                    self.doc(doc).and_then(|d| d.page(page).map(|p| p.geometry.to_view(0.0, user_y).1)),
+                    self.doc(doc)
+                        .and_then(|d| d.page(page).map(|p| p.geometry.to_view(0.0, user_y).1)),
                 );
             }
             Request::Annotations { doc, page, reply } => {
-                let _ = reply.send(self.doc(doc).and_then(|d| d.page(page).map(|p| annotations::list(&p.page, &p.geometry))));
+                let _ = reply.send(self.doc(doc).and_then(|d| {
+                    d.page(page)
+                        .map(|p| annotations::list(&p.page, &p.geometry))
+                }));
             }
-            Request::AddAnnotation { doc, page, draft, id, reply } => {
+            Request::AddAnnotation {
+                doc,
+                page,
+                draft,
+                id,
+                reply,
+            } => {
                 let id = id.unwrap_or_else(annotations::new_id);
                 let _ = reply.send(self.doc(doc).and_then(|d| {
                     d.page(page)?;
@@ -341,14 +551,29 @@ impl<'a> Worker<'a> {
                     annotations::add(&d.document, &p.page, &p.geometry, &draft, &id)
                 }));
             }
-            Request::RemoveAnnotation { doc, page, id, reply } => {
-                let _ = reply.send(self.doc(doc).and_then(|d| d.page(page).and_then(|p| annotations::remove(&p.page, &id))));
+            Request::RemoveAnnotation {
+                doc,
+                page,
+                id,
+                reply,
+            } => {
+                let _ = reply
+                    .send(self.doc(doc).and_then(|d| {
+                        d.page(page).and_then(|p| annotations::remove(&p.page, &id))
+                    }));
             }
-            Request::SetAnnotationContents { doc, page, id, contents, reply } => {
-                let _ = reply.send(
-                    self.doc(doc)
-                        .and_then(|d| d.page(page).and_then(|p| annotations::set_contents(&p.page, &p.geometry, &id, &contents))),
-                );
+            Request::SetAnnotationContents {
+                doc,
+                page,
+                id,
+                contents,
+                reply,
+            } => {
+                let _ = reply.send(self.doc(doc).and_then(|d| {
+                    d.page(page).and_then(|p| {
+                        annotations::set_contents(&p.page, &p.geometry, &id, &contents)
+                    })
+                }));
             }
             Request::Save { doc, path, reply } => {
                 let _ = reply.send(self.save(doc, path));
@@ -356,19 +581,31 @@ impl<'a> Worker<'a> {
             Request::EditPages { doc, edit, reply } => {
                 let _ = reply.send(self.edit_pages(doc, edit));
             }
-            Request::ExtractPages { doc, pages, path, reply } => {
+            Request::ExtractPages {
+                doc,
+                pages,
+                path,
+                reply,
+            } => {
                 let _ = reply.send(self.extract_pages(doc, &pages, &path));
             }
             Request::PageLabel { doc, page, reply } => {
-                let _ = reply.send(
-                    self.doc(doc).and_then(|d| d.page(page).map(|_| ()).map(|()| d.document.page_label(page))),
-                );
+                let _ = reply.send(self.doc(doc).and_then(|d| {
+                    d.page(page)
+                        .map(|_| ())
+                        .map(|()| d.document.page_label(page))
+                }));
             }
         }
     }
 
     /// Reads a file into a document that is ready to use under the given id.
-    fn load(&self, id: DocId, path: &Path, password: Option<&str>) -> Result<(OpenDoc<'a>, DocInfo)> {
+    fn load(
+        &self,
+        id: DocId,
+        path: &Path,
+        password: Option<&str>,
+    ) -> Result<(OpenDoc<'a>, DocInfo)> {
         if !path.is_file() {
             return Err(Error::Io(path.display().to_string()));
         }
@@ -405,24 +642,36 @@ impl<'a> Worker<'a> {
         let doc = self.docs.get(&id).ok_or(Error::UnknownDocument)?;
         let target = target.unwrap_or_else(|| doc.path.clone());
         let password = doc.password.clone();
-        let name = target.file_name().ok_or_else(|| Error::BadRequest("the save location is not a file".into()))?;
+        let name = target
+            .file_name()
+            .ok_or_else(|| Error::BadRequest("the save location is not a file".into()))?;
         let io = |e: std::io::Error| Error::Io(format!("{}: {e}", target.display()));
 
         // Write a complete new file beside the destination first, so a failure part-way
         // (disk full, power cut) never damages the existing file.
-        let temp = target.with_file_name(format!(".{}.{}.saving", name.to_string_lossy(), std::process::id()));
+        let temp = target.with_file_name(format!(
+            ".{}.{}.saving",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
         let written = std::fs::File::create(&temp).map_err(io).and_then(|file| {
-            let file = doc.document.save(file).map_err(|()| Error::Io(format!("{}: could not write the file", target.display())))?;
+            let file = doc.document.save(file).map_err(|()| {
+                Error::Io(format!("{}: could not write the file", target.display()))
+            })?;
             file.sync_all().map_err(io)
         });
         // Read the new file back before it replaces anything: if it does not open with the
         // same pages, the original is left exactly as it was.
         let checked = written.and_then(|()| {
-            let reread = self.load(id, &temp, password.as_deref()).map(|(_, info)| info.page_count);
+            let reread = self
+                .load(id, &temp, password.as_deref())
+                .map(|(_, info)| info.page_count);
             if reread == Ok(doc.page_count) {
                 Ok(())
             } else {
-                Err(Error::Engine("the saved file did not read back correctly, so the original was kept".into()))
+                Err(Error::Engine(
+                    "the saved file did not read back correctly, so the original was kept".into(),
+                ))
             }
         });
         if let Err(e) = checked.and_then(|()| std::fs::rename(&temp, &target).map_err(io)) {
@@ -450,7 +699,9 @@ impl<'a> Worker<'a> {
             PageEdit::Delete { pages } => {
                 check_pages(pages, count)?;
                 if pages.len() as u32 >= count {
-                    return Err(Error::BadRequest("a document needs at least one page".into()));
+                    return Err(Error::BadRequest(
+                        "a document needs at least one page".into(),
+                    ));
                 }
                 None
             }
@@ -466,13 +717,16 @@ impl<'a> Worker<'a> {
                     return Err(Error::PageOutOfRange(*at));
                 }
                 let path = Path::new(path);
-                let other = Document::open(lib, path, password.as_deref()).map_err(|e| match e {
-                    OpenError::Password => Error::PasswordRequired,
-                    OpenError::Format => Error::InvalidPdf,
-                    OpenError::Security => Error::UnsupportedSecurity,
-                    OpenError::File => Error::Io(path.display().to_string()),
-                    OpenError::Other => Error::Engine("the file to insert could not be opened".into()),
-                })?;
+                let other =
+                    Document::open(lib, path, password.as_deref()).map_err(|e| match e {
+                        OpenError::Password => Error::PasswordRequired,
+                        OpenError::Format => Error::InvalidPdf,
+                        OpenError::Security => Error::UnsupportedSecurity,
+                        OpenError::File => Error::Io(path.display().to_string()),
+                        OpenError::Other => {
+                            Error::Engine("the file to insert could not be opened".into())
+                        }
+                    })?;
                 Some(other)
             }
         };
@@ -485,7 +739,9 @@ impl<'a> Worker<'a> {
         let ok = match &edit {
             PageEdit::Rotate { pages, turns } => {
                 for &index in pages {
-                    let page = doc.document.load_page(index).ok_or_else(|| Error::Engine(format!("page {} could not be read", index + 1)))?;
+                    let page = doc.document.load_page(index).ok_or_else(|| {
+                        Error::Engine(format!("page {} could not be read", index + 1))
+                    })?;
                     page.set_turns((i32::from(page.turns()) + turns).rem_euclid(4) as u8);
                 }
                 true
@@ -520,17 +776,28 @@ impl<'a> Worker<'a> {
         let doc = self.docs.get(&id).ok_or(Error::UnknownDocument)?;
         check_pages(pages, doc.page_count)?;
         if target == doc.path {
-            return Err(Error::BadRequest("choose a different file name from the open document".into()));
+            return Err(Error::BadRequest(
+                "choose a different file name from the open document".into(),
+            ));
         }
-        let name = target.file_name().ok_or_else(|| Error::BadRequest("the save location is not a file".into()))?;
+        let name = target
+            .file_name()
+            .ok_or_else(|| Error::BadRequest("the save location is not a file".into()))?;
         let io = |e: std::io::Error| Error::Io(format!("{}: {e}", target.display()));
-        let copy = Document::new_empty(self.lib).ok_or_else(|| Error::Engine("could not start a new document".into()))?;
+        let copy = Document::new_empty(self.lib)
+            .ok_or_else(|| Error::Engine("could not start a new document".into()))?;
         if !copy.import_pages(&doc.document, pages, 0) || copy.page_count() != pages.len() as u32 {
             return Err(Error::Engine("the pages could not be copied".into()));
         }
-        let temp = target.with_file_name(format!(".{}.{}.saving", name.to_string_lossy(), std::process::id()));
+        let temp = target.with_file_name(format!(
+            ".{}.{}.saving",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
         let written = std::fs::File::create(&temp).map_err(io).and_then(|file| {
-            let file = copy.save(file).map_err(|()| Error::Io(format!("{}: could not write the file", target.display())))?;
+            let file = copy.save(file).map_err(|()| {
+                Error::Io(format!("{}: could not write the file", target.display()))
+            })?;
             file.sync_all().map_err(io)
         });
         if let Err(e) = written.and_then(|()| std::fs::rename(&temp, target).map_err(io)) {
@@ -553,7 +820,9 @@ impl<'a> Worker<'a> {
         // edges are exact). Left alone, that shows as a faint seam through text wherever two
         // tiles meet. So render extra columns on the left, wide enough to hold any glyph of
         // ordinary text, and crop them away. At the page's own left edge no padding is needed.
-        let pad = ((LEFT_PAD_POINTS * req.scale).ceil() as i32).clamp(8, 384).min(req.x.max(0));
+        let pad = ((LEFT_PAD_POINTS * req.scale).ceil() as i32)
+            .clamp(8, 384)
+            .min(req.x.max(0));
         // Two spare columns on the right keep anti-aliasing at that edge exact as well.
         let (bw, bh) = (req.w as i32 + pad + 2, req.h as i32);
         // The offsets are whole pixels, so every tile samples the page on the same pixel grid.
@@ -568,7 +837,11 @@ impl<'a> Worker<'a> {
             let start = row * stride + pad as usize * 4;
             rgba.extend_from_slice(&raw[start..start + row_len]);
         }
-        Ok(Tile { w: req.w, h: req.h, rgba })
+        Ok(Tile {
+            w: req.w,
+            h: req.h,
+            rgba,
+        })
     }
 }
 
@@ -611,14 +884,19 @@ fn check_pages(pages: &[u32], page_count: u32) -> Result<()> {
             return Err(Error::PageOutOfRange(page));
         }
         if !seen.insert(page) {
-            return Err(Error::BadRequest(format!("page {} was chosen twice", page + 1)));
+            return Err(Error::BadRequest(format!(
+                "page {} was chosen twice",
+                page + 1
+            )));
         }
     }
     Ok(())
 }
 
 fn extract_text(page: &Page, geometry: &PageGeometry) -> Result<PageText> {
-    let chars = page.chars().ok_or_else(|| Error::Engine("the page text could not be read".into()))?;
+    let chars = page
+        .chars()
+        .ok_or_else(|| Error::Engine("the page text could not be read".into()))?;
     let mut text = String::with_capacity(chars.len());
     let mut boxes = Vec::with_capacity(chars.len() * 4);
     for (c, rect) in chars {
@@ -627,14 +905,24 @@ fn extract_text(page: &Page, geometry: &PageGeometry) -> Result<PageText> {
         let rect = if rect.right > rect.left || rect.top > rect.bottom {
             geometry.rect_to_view(&rect)
         } else {
-            Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0,
+            }
         };
         boxes.extend_from_slice(&[rect.x, rect.y, rect.w, rect.h]);
     }
     Ok(PageText { text, boxes })
 }
 
-fn search_page(doc: &mut OpenDoc, page: u32, query: &str, options: SearchOptions) -> Result<Vec<SearchHit>> {
+fn search_page(
+    doc: &mut OpenDoc,
+    page: u32,
+    query: &str,
+    options: SearchOptions,
+) -> Result<Vec<SearchHit>> {
     let needle = search::Needle::new(query, options);
     if needle.is_empty() {
         return Ok(Vec::new());
@@ -661,7 +949,12 @@ fn outline(document: &Document) -> Vec<OutlineItem> {
     const MAX_DEPTH: usize = 24;
     const MAX_ITEMS: usize = 20_000;
 
-    fn walk(document: &Document, first: Option<crate::pdfium::Bookmark>, depth: usize, budget: &mut usize) -> Vec<OutlineItem> {
+    fn walk(
+        document: &Document,
+        first: Option<crate::pdfium::Bookmark>,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Vec<OutlineItem> {
         let mut items = Vec::new();
         let mut node = first;
         while let Some(bookmark) = node {
@@ -670,9 +963,18 @@ fn outline(document: &Document) -> Vec<OutlineItem> {
             }
             *budget -= 1;
             let Target { page, y, uri } = document.bookmark_target(bookmark);
-            let children =
-                if depth < MAX_DEPTH { walk(document, document.first_child(bookmark), depth + 1, budget) } else { Vec::new() };
-            items.push(OutlineItem { title: document.bookmark_title(bookmark).trim().to_owned(), page, y, uri, children });
+            let children = if depth < MAX_DEPTH {
+                walk(document, document.first_child(bookmark), depth + 1, budget)
+            } else {
+                Vec::new()
+            };
+            items.push(OutlineItem {
+                title: document.bookmark_title(bookmark).trim().to_owned(),
+                page,
+                y,
+                uri,
+                children,
+            });
             node = document.next_sibling(bookmark);
         }
         items
@@ -690,7 +992,12 @@ fn links(doc: &mut OpenDoc, page: u32) -> Result<Vec<LinkInfo>> {
         if target.page.is_none() && target.uri.is_none() {
             continue;
         }
-        out.push(LinkInfo { rect: loaded.geometry.rect_to_view(&rect), page: target.page, y: target.y, uri: target.uri });
+        out.push(LinkInfo {
+            rect: loaded.geometry.rect_to_view(&rect),
+            page: target.page,
+            y: target.y,
+            uri: target.uri,
+        });
     }
     Ok(out)
 }

@@ -322,6 +322,68 @@ select:focus-visible,
   outline-color: var(--accent);
 }
 
+.thumb.selected .thumb-image {
+  outline-color: var(--accent);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.thumb {
+  touch-action: none;
+}
+
+.drop-line {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  height: 3px;
+  margin-top: -1px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.page-tools {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  height: 36px;
+  flex: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.page-tools .tool {
+  width: 28px;
+  height: 28px;
+}
+
+.page-tools.confirm {
+  gap: 6px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.page-tools.confirm span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.page-tools.confirm button {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+
+.page-tools.confirm button.danger {
+  background: #c62828;
+  border-color: #c62828;
+  color: #fff;
+}
+
 .thumb-label {
   height: 22px;
   line-height: 24px;

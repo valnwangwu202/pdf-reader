@@ -63,15 +63,30 @@ pub struct UserRect {
 
 impl UserRect {
     fn from_raw(r: &FS_RECTF) -> Self {
-        UserRect { left: r.left.min(r.right), right: r.left.max(r.right), bottom: r.bottom.min(r.top), top: r.bottom.max(r.top) }
+        UserRect {
+            left: r.left.min(r.right),
+            right: r.left.max(r.right),
+            bottom: r.bottom.min(r.top),
+            top: r.bottom.max(r.top),
+        }
     }
     fn to_raw(self) -> FS_RECTF {
-        FS_RECTF { left: self.left, top: self.top, right: self.right, bottom: self.bottom }
+        FS_RECTF {
+            left: self.left,
+            top: self.top,
+            right: self.right,
+            bottom: self.bottom,
+        }
     }
 }
 
 fn zero_rect() -> FS_RECTF {
-    FS_RECTF { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    FS_RECTF {
+        left: 0.0,
+        top: 0.0,
+        right: 0.0,
+        bottom: 0.0,
+    }
 }
 
 // ---- strings ------------------------------------------------------------------------
@@ -94,7 +109,10 @@ fn utf16_out(mut fill: impl FnMut(*mut c_void, c_ulong) -> c_ulong) -> String {
 
 /// Encodes a string as the null-terminated UTF-16LE that PDFium expects.
 fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().map(u16::to_le).chain(std::iter::once(0)).collect()
+    text.encode_utf16()
+        .map(u16::to_le)
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 // ---- documents ----------------------------------------------------------------------
@@ -103,7 +121,12 @@ struct FileSource {
     file: File,
 }
 
-unsafe extern "C" fn get_block(param: *mut c_void, position: c_ulong, buf: *mut c_uchar, size: c_ulong) -> c_int {
+unsafe extern "C" fn get_block(
+    param: *mut c_void,
+    position: c_ulong,
+    buf: *mut c_uchar,
+    size: c_ulong,
+) -> c_int {
     if param.is_null() || buf.is_null() {
         return 0;
     }
@@ -111,7 +134,8 @@ unsafe extern "C" fn get_block(param: *mut c_void, position: c_ulong, buf: *mut 
     // PDFium document; PDFium guarantees `buf` holds `size` bytes.
     let source = unsafe { &mut *(param as *mut FileSource) };
     let out = unsafe { std::slice::from_raw_parts_mut(buf, size as usize) };
-    let ok = source.file.seek(SeekFrom::Start(position as u64)).is_ok() && source.file.read_exact(out).is_ok();
+    let ok = source.file.seek(SeekFrom::Start(position as u64)).is_ok()
+        && source.file.read_exact(out).is_ok();
     ok as c_int
 }
 
@@ -123,7 +147,11 @@ struct FileSink {
     failed: bool,
 }
 
-unsafe extern "C" fn write_block(this: *mut FPDF_FILEWRITE, data: *const c_void, size: c_ulong) -> c_int {
+unsafe extern "C" fn write_block(
+    this: *mut FPDF_FILEWRITE,
+    data: *const c_void,
+    size: c_ulong,
+) -> c_int {
     if this.is_null() || data.is_null() {
         return 0;
     }
@@ -168,13 +196,21 @@ impl<'a> Document<'a> {
                 _ => OpenError::Other,
             });
         }
-        Ok(Document { lib, handle, _file: Some((access, source)) })
+        Ok(Document {
+            lib,
+            handle,
+            _file: Some((access, source)),
+        })
     }
 
     /// A new document with no pages, to copy pages into.
     pub fn new_empty(lib: Lib<'a>) -> Option<Self> {
         let handle = unsafe { lib.FPDF_CreateNewDocument() };
-        (!handle.is_null()).then_some(Document { lib, handle, _file: None })
+        (!handle.is_null()).then_some(Document {
+            lib,
+            handle,
+            _file: None,
+        })
     }
 
     /// Removes a page. Any `Page` loaded from this document must be dropped first.
@@ -186,13 +222,28 @@ impl<'a> Document<'a> {
     /// the resulting document.
     pub fn move_pages(&self, pages: &[u32], to: u32) -> bool {
         let indices: Vec<c_int> = pages.iter().map(|p| *p as c_int).collect();
-        unsafe { self.lib.FPDF_MovePages(self.handle, indices.as_ptr(), indices.len() as c_ulong, to as c_int) != 0 }
+        unsafe {
+            self.lib.FPDF_MovePages(
+                self.handle,
+                indices.as_ptr(),
+                indices.len() as c_ulong,
+                to as c_int,
+            ) != 0
+        }
     }
 
     /// Copies pages of another document into this one, before page `at`.
     pub fn import_pages(&self, from: &Document, pages: &[u32], at: u32) -> bool {
         let indices: Vec<c_int> = pages.iter().map(|p| *p as c_int).collect();
-        unsafe { self.lib.FPDF_ImportPagesByIndex(self.handle, from.handle, indices.as_ptr(), indices.len() as c_ulong, at as c_int) != 0 }
+        unsafe {
+            self.lib.FPDF_ImportPagesByIndex(
+                self.handle,
+                from.handle,
+                indices.as_ptr(),
+                indices.len() as c_ulong,
+                at as c_int,
+            ) != 0
+        }
     }
 
     pub fn page_count(&self) -> u32 {
@@ -201,18 +252,28 @@ impl<'a> Document<'a> {
 
     /// Displayed size of a page in points (rotation applied), without loading it.
     pub fn page_size(&self, index: u32) -> Option<(f32, f32)> {
-        let mut size = FS_SIZEF { width: 0.0, height: 0.0 };
-        let ok = unsafe { self.lib.FPDF_GetPageSizeByIndexF(self.handle, index as c_int, &mut size) };
+        let mut size = FS_SIZEF {
+            width: 0.0,
+            height: 0.0,
+        };
+        let ok = unsafe {
+            self.lib
+                .FPDF_GetPageSizeByIndexF(self.handle, index as c_int, &mut size)
+        };
         (ok != 0).then_some((size.width, size.height))
     }
 
     pub fn load_page(&self, index: u32) -> Option<Page<'a>> {
         let handle = unsafe { self.lib.FPDF_LoadPage(self.handle, index as c_int) };
-        (!handle.is_null()).then_some(Page { lib: self.lib, handle })
+        (!handle.is_null()).then_some(Page {
+            lib: self.lib,
+            handle,
+        })
     }
 
     pub fn meta(&self, tag: &str) -> Option<String> {
-        let value = utf16_out(|buf, len| unsafe { self.lib.FPDF_GetMetaText(self.handle, tag, buf, len) });
+        let value =
+            utf16_out(|buf, len| unsafe { self.lib.FPDF_GetMetaText(self.handle, tag, buf, len) });
         let value = value.trim();
         (!value.is_empty()).then(|| value.to_owned())
     }
@@ -223,12 +284,18 @@ impl<'a> Document<'a> {
     }
 
     pub fn page_label(&self, index: u32) -> Option<String> {
-        let label = utf16_out(|buf, len| unsafe { self.lib.FPDF_GetPageLabel(self.handle, index as c_int, buf, len) });
+        let label = utf16_out(|buf, len| unsafe {
+            self.lib
+                .FPDF_GetPageLabel(self.handle, index as c_int, buf, len)
+        });
         (!label.is_empty()).then_some(label)
     }
 
     pub fn first_bookmark(&self) -> Option<Bookmark> {
-        self.bookmark(unsafe { self.lib.FPDFBookmark_GetFirstChild(self.handle, std::ptr::null_mut()) })
+        self.bookmark(unsafe {
+            self.lib
+                .FPDFBookmark_GetFirstChild(self.handle, std::ptr::null_mut())
+        })
     }
 
     pub fn first_child(&self, of: Bookmark) -> Option<Bookmark> {
@@ -267,17 +334,30 @@ impl<'a> Document<'a> {
                 self.dest_target(dest).unwrap_or_default()
             }
             PDFACTION_URI => {
-                let needed = unsafe { self.lib.FPDFAction_GetURIPath(self.handle, action, std::ptr::null_mut(), 0) } as usize;
+                let needed = unsafe {
+                    self.lib
+                        .FPDFAction_GetURIPath(self.handle, action, std::ptr::null_mut(), 0)
+                } as usize;
                 if needed < 2 {
                     return Target::default();
                 }
                 let mut bytes = vec![0u8; needed];
-                unsafe { self.lib.FPDFAction_GetURIPath(self.handle, action, bytes.as_mut_ptr().cast(), needed as c_ulong) };
+                unsafe {
+                    self.lib.FPDFAction_GetURIPath(
+                        self.handle,
+                        action,
+                        bytes.as_mut_ptr().cast(),
+                        needed as c_ulong,
+                    )
+                };
                 while bytes.last() == Some(&0) {
                     bytes.pop();
                 }
                 let uri = String::from_utf8_lossy(&bytes).into_owned();
-                Target { uri: (!uri.is_empty()).then_some(uri), ..Target::default() }
+                Target {
+                    uri: (!uri.is_empty()).then_some(uri),
+                    ..Target::default()
+                }
             }
             _ => Target::default(),
         }
@@ -293,13 +373,24 @@ impl<'a> Document<'a> {
         }
         let mut count: c_ulong = 0;
         let mut params = [0f32; 4];
-        let view = unsafe { self.lib.FPDFDest_GetView(dest, &mut count, params.as_mut_ptr()) };
+        let view = unsafe {
+            self.lib
+                .FPDFDest_GetView(dest, &mut count, params.as_mut_ptr())
+        };
         let y = match view {
             PDFDEST_VIEW_XYZ => {
                 let (mut has_x, mut has_y, mut has_zoom) = (0, 0, 0);
                 let (mut x, mut y, mut zoom) = (0f32, 0f32, 0f32);
                 let ok = unsafe {
-                    self.lib.FPDFDest_GetLocationInPage(dest, &mut has_x, &mut has_y, &mut has_zoom, &mut x, &mut y, &mut zoom)
+                    self.lib.FPDFDest_GetLocationInPage(
+                        dest,
+                        &mut has_x,
+                        &mut has_y,
+                        &mut has_zoom,
+                        &mut x,
+                        &mut y,
+                        &mut zoom,
+                    )
                 };
                 (ok != 0 && has_y != 0).then_some(y)
             }
@@ -307,23 +398,40 @@ impl<'a> Document<'a> {
             PDFDEST_VIEW_FITR if count >= 4 => Some(params[3]),
             _ => None,
         };
-        Some(Target { page: Some(page as u32), y, uri: None })
+        Some(Target {
+            page: Some(page as u32),
+            y,
+            uri: None,
+        })
     }
 
     /// A new piece of text in the standard Helvetica font, not yet placed anywhere.
     pub fn new_text(&self, size: f32, text: &str) -> Option<TextObject<'a>> {
-        let handle = unsafe { self.lib.FPDFPageObj_NewTextObj(self.handle, "Helvetica", size) };
+        let handle = unsafe {
+            self.lib
+                .FPDFPageObj_NewTextObj(self.handle, "Helvetica", size)
+        };
         if handle.is_null() {
             return None;
         }
-        let object = TextObject { lib: self.lib, handle };
+        let object = TextObject {
+            lib: self.lib,
+            handle,
+        };
         let text = wide(text);
         (unsafe { self.lib.FPDFText_SetText(object.handle, text.as_ptr()) } != 0).then_some(object)
     }
 
     /// Writes the whole document, with every change made so far, to `file`.
     pub fn save(&self, file: File) -> Result<File, ()> {
-        let mut sink = FileSink { base: FPDF_FILEWRITE { version: 1, WriteBlock: Some(write_block) }, file, failed: false };
+        let mut sink = FileSink {
+            base: FPDF_FILEWRITE {
+                version: 1,
+                WriteBlock: Some(write_block),
+            },
+            file,
+            failed: false,
+        };
         // SAFETY: `sink` lives across the call and `base` is its first field.
         let ok = unsafe { self.lib.FPDF_SaveAsCopy(self.handle, &mut sink.base, 0) };
         if ok == 0 || sink.failed {
@@ -362,7 +470,15 @@ impl TextObject<'_> {
     /// Width of the text as it will be drawn, in points.
     pub fn width(&self) -> f32 {
         let (mut left, mut bottom, mut right, mut top) = (0f32, 0f32, 0f32, 0f32);
-        let ok = unsafe { self.lib.FPDFPageObj_GetBounds(self.handle, &mut left, &mut bottom, &mut right, &mut top) };
+        let ok = unsafe {
+            self.lib.FPDFPageObj_GetBounds(
+                self.handle,
+                &mut left,
+                &mut bottom,
+                &mut right,
+                &mut top,
+            )
+        };
         if ok != 0 {
             right.max(0.0)
         } else {
@@ -372,14 +488,28 @@ impl TextObject<'_> {
 
     pub fn set_fill(&self, rgba: [u8; 4]) -> bool {
         unsafe {
-            self.lib.FPDFPageObj_SetFillColor(self.handle, rgba[0] as c_uint, rgba[1] as c_uint, rgba[2] as c_uint, rgba[3] as c_uint) != 0
+            self.lib.FPDFPageObj_SetFillColor(
+                self.handle,
+                rgba[0] as c_uint,
+                rgba[1] as c_uint,
+                rgba[2] as c_uint,
+                rgba[3] as c_uint,
+            ) != 0
         }
     }
 
     /// Places the text: `m` maps its own space (baseline start at the origin) to user space.
     pub fn transform(&self, m: [f32; 6]) {
         unsafe {
-            self.lib.FPDFPageObj_Transform(self.handle, m[0].into(), m[1].into(), m[2].into(), m[3].into(), m[4].into(), m[5].into())
+            self.lib.FPDFPageObj_Transform(
+                self.handle,
+                m[0].into(),
+                m[1].into(),
+                m[2].into(),
+                m[3].into(),
+                m[4].into(),
+                m[5].into(),
+            )
         };
     }
 }
@@ -400,7 +530,12 @@ pub struct Page<'a> {
 impl<'a> Page<'a> {
     /// Displayed size in points.
     pub fn size(&self) -> (f32, f32) {
-        unsafe { (self.lib.FPDF_GetPageWidthF(self.handle), self.lib.FPDF_GetPageHeightF(self.handle)) }
+        unsafe {
+            (
+                self.lib.FPDF_GetPageWidthF(self.handle),
+                self.lib.FPDF_GetPageHeightF(self.handle),
+            )
+        }
     }
 
     /// Clockwise quarter turns applied when the page is shown.
@@ -410,7 +545,10 @@ impl<'a> Page<'a> {
 
     /// Sets how the page is turned when shown, in clockwise quarter turns.
     pub fn set_turns(&self, turns: u8) {
-        unsafe { self.lib.FPDFPage_SetRotation(self.handle, c_int::from(turns % 4)) };
+        unsafe {
+            self.lib
+                .FPDFPage_SetRotation(self.handle, c_int::from(turns % 4))
+        };
     }
 
     /// The visible page box in user space.
@@ -425,17 +563,39 @@ impl<'a> Page<'a> {
     pub fn render(&self, w: i32, h: i32, scale: f32, dx: f32, dy: f32) -> Option<Vec<u8>> {
         let mut pixels = vec![0u8; w as usize * h as usize * 4];
         // SAFETY: the bitmap borrows `pixels`, which outlives it.
-        let bitmap = unsafe { self.lib.FPDFBitmap_CreateEx(w, h, FPDFBITMAP_BGRA, pixels.as_mut_ptr().cast(), w * 4) };
+        let bitmap = unsafe {
+            self.lib
+                .FPDFBitmap_CreateEx(w, h, FPDFBITMAP_BGRA, pixels.as_mut_ptr().cast(), w * 4)
+        };
         if bitmap.is_null() {
             return None;
         }
-        let matrix = FS_MATRIX { a: scale, b: 0.0, c: 0.0, d: scale, e: dx, f: dy };
-        let clip = FS_RECTF { left: 0.0, top: 0.0, right: w as f32, bottom: h as f32 };
+        let matrix = FS_MATRIX {
+            a: scale,
+            b: 0.0,
+            c: 0.0,
+            d: scale,
+            e: dx,
+            f: dy,
+        };
+        let clip = FS_RECTF {
+            left: 0.0,
+            top: 0.0,
+            right: w as f32,
+            bottom: h as f32,
+        };
         unsafe {
-            self.lib.FPDFBitmap_FillRect(bitmap, 0, 0, w, h, 0xFFFF_FFFF);
+            self.lib
+                .FPDFBitmap_FillRect(bitmap, 0, 0, w, h, 0xFFFF_FFFF);
             // Annotations are drawn from their saved appearance. Reverse byte order gives
             // RGBA directly, so no per-pixel conversion is needed afterwards.
-            self.lib.FPDF_RenderPageBitmapWithMatrix(bitmap, self.handle, &matrix, &clip, FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER);
+            self.lib.FPDF_RenderPageBitmapWithMatrix(
+                bitmap,
+                self.handle,
+                &matrix,
+                &clip,
+                FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER,
+            );
             self.lib.FPDFBitmap_Destroy(bitmap);
         }
         Some(pixels)
@@ -452,10 +612,16 @@ impl<'a> Page<'a> {
         let mut out = Vec::with_capacity(count as usize);
         for i in 0..count {
             let code = unsafe { self.lib.FPDFText_GetUnicode(text, i) };
-            let ch = char::from_u32(code as u32).filter(|c| *c != '\0').unwrap_or('\u{FFFD}');
+            let ch = char::from_u32(code as u32)
+                .filter(|c| *c != '\0')
+                .unwrap_or('\u{FFFD}');
             let mut rect = zero_rect();
             let ok = unsafe { self.lib.FPDFText_GetLooseCharBox(text, i, &mut rect) };
-            let rect = if ok != 0 { UserRect::from_raw(&rect) } else { UserRect::default() };
+            let rect = if ok != 0 {
+                UserRect::from_raw(&rect)
+            } else {
+                UserRect::default()
+            };
             out.push((ch, rect));
         }
         unsafe { self.lib.FPDFText_ClosePage(text) };
@@ -466,7 +632,11 @@ impl<'a> Page<'a> {
         let mut out = Vec::new();
         let mut pos: c_int = 0;
         let mut link: FPDF_LINK = std::ptr::null_mut();
-        while unsafe { self.lib.FPDFLink_Enumerate(self.handle, &mut pos, &mut link) } != 0 {
+        while unsafe {
+            self.lib
+                .FPDFLink_Enumerate(self.handle, &mut pos, &mut link)
+        } != 0
+        {
             let mut rect = zero_rect();
             if unsafe { self.lib.FPDFLink_GetAnnotRect(link, &mut rect) } == 0 {
                 continue;
@@ -486,12 +656,21 @@ impl<'a> Page<'a> {
 
     pub fn annotation(&self, index: u32) -> Option<Annot<'a>> {
         let handle = unsafe { self.lib.FPDFPage_GetAnnot(self.handle, index as c_int) };
-        (!handle.is_null()).then_some(Annot { lib: self.lib, handle })
+        (!handle.is_null()).then_some(Annot {
+            lib: self.lib,
+            handle,
+        })
     }
 
     pub fn create_annotation(&self, subtype: c_int) -> Option<Annot<'a>> {
-        let handle = unsafe { self.lib.FPDFPage_CreateAnnot(self.handle, subtype as FPDF_ANNOTATION_SUBTYPE) };
-        (!handle.is_null()).then_some(Annot { lib: self.lib, handle })
+        let handle = unsafe {
+            self.lib
+                .FPDFPage_CreateAnnot(self.handle, subtype as FPDF_ANNOTATION_SUBTYPE)
+        };
+        (!handle.is_null()).then_some(Annot {
+            lib: self.lib,
+            handle,
+        })
     }
 
     pub fn remove_annotation(&self, index: u32) -> bool {
@@ -527,39 +706,72 @@ impl Annot<'_> {
     }
 
     pub fn string(&self, key: &str) -> String {
-        utf16_out(|buf, len| unsafe { self.lib.FPDFAnnot_GetStringValue(self.handle, key, buf.cast(), len) })
+        utf16_out(|buf, len| unsafe {
+            self.lib
+                .FPDFAnnot_GetStringValue(self.handle, key, buf.cast(), len)
+        })
     }
 
     pub fn set_string(&self, key: &str, value: &str) -> bool {
         let value = wide(value);
-        unsafe { self.lib.FPDFAnnot_SetStringValue(self.handle, key, value.as_ptr()) != 0 }
+        unsafe {
+            self.lib
+                .FPDFAnnot_SetStringValue(self.handle, key, value.as_ptr())
+                != 0
+        }
     }
 
     pub fn number(&self, key: &str) -> Option<f32> {
         let mut value = 0f32;
-        (unsafe { self.lib.FPDFAnnot_GetNumberValue(self.handle, key, &mut value) } != 0).then_some(value)
+        (unsafe {
+            self.lib
+                .FPDFAnnot_GetNumberValue(self.handle, key, &mut value)
+        } != 0)
+            .then_some(value)
     }
 
     /// The annotation's colour as (r, g, b, a). PDFium only reports it while the
     /// annotation has no appearance stream yet.
     pub fn color(&self, interior: bool) -> Option<[u8; 4]> {
         let (mut r, mut g, mut b, mut a): (c_uint, c_uint, c_uint, c_uint) = (0, 0, 0, 0);
-        let kind = if interior { ANNOT_INTERIOR_COLOR } else { ANNOT_COLOR };
-        let ok = unsafe { self.lib.FPDFAnnot_GetColor(self.handle, kind, &mut r, &mut g, &mut b, &mut a) };
+        let kind = if interior {
+            ANNOT_INTERIOR_COLOR
+        } else {
+            ANNOT_COLOR
+        };
+        let ok = unsafe {
+            self.lib
+                .FPDFAnnot_GetColor(self.handle, kind, &mut r, &mut g, &mut b, &mut a)
+        };
         (ok != 0).then_some([r as u8, g as u8, b as u8, a as u8])
     }
 
     /// Only works before the annotation has an appearance stream.
     pub fn set_color(&self, interior: bool, rgba: [u8; 4]) -> bool {
-        let kind = if interior { ANNOT_INTERIOR_COLOR } else { ANNOT_COLOR };
+        let kind = if interior {
+            ANNOT_INTERIOR_COLOR
+        } else {
+            ANNOT_COLOR
+        };
         unsafe {
-            self.lib.FPDFAnnot_SetColor(self.handle, kind, rgba[0] as c_uint, rgba[1] as c_uint, rgba[2] as c_uint, rgba[3] as c_uint) != 0
+            self.lib.FPDFAnnot_SetColor(
+                self.handle,
+                kind,
+                rgba[0] as c_uint,
+                rgba[1] as c_uint,
+                rgba[2] as c_uint,
+                rgba[3] as c_uint,
+            ) != 0
         }
     }
 
     pub fn border_width(&self) -> Option<f32> {
         let (mut h, mut v, mut w) = (0f32, 0f32, 0f32);
-        (unsafe { self.lib.FPDFAnnot_GetBorder(self.handle, &mut h, &mut v, &mut w) } != 0).then_some(w)
+        (unsafe {
+            self.lib
+                .FPDFAnnot_GetBorder(self.handle, &mut h, &mut v, &mut w)
+        } != 0)
+            .then_some(w)
     }
 
     pub fn set_border_width(&self, width: f32) -> bool {
@@ -571,8 +783,21 @@ impl Annot<'_> {
         let count = unsafe { self.lib.FPDFAnnot_CountAttachmentPoints(self.handle) };
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
-            let mut q = FS_QUADPOINTSF { x1: 0.0, y1: 0.0, x2: 0.0, y2: 0.0, x3: 0.0, y3: 0.0, x4: 0.0, y4: 0.0 };
-            if unsafe { self.lib.FPDFAnnot_GetAttachmentPoints(self.handle, i, &mut q) } == 0 {
+            let mut q = FS_QUADPOINTSF {
+                x1: 0.0,
+                y1: 0.0,
+                x2: 0.0,
+                y2: 0.0,
+                x3: 0.0,
+                y3: 0.0,
+                x4: 0.0,
+                y4: 0.0,
+            };
+            if unsafe {
+                self.lib
+                    .FPDFAnnot_GetAttachmentPoints(self.handle, i, &mut q)
+            } == 0
+            {
                 continue;
             }
             let xs = [q.x1, q.x2, q.x3, q.x4];
@@ -607,10 +832,16 @@ impl Annot<'_> {
         let count = unsafe { self.lib.FPDFAnnot_GetInkListCount(self.handle) };
         let mut out = Vec::new();
         for i in 0..count {
-            let n = unsafe { self.lib.FPDFAnnot_GetInkListPath(self.handle, i, std::ptr::null_mut(), 0) };
+            let n = unsafe {
+                self.lib
+                    .FPDFAnnot_GetInkListPath(self.handle, i, std::ptr::null_mut(), 0)
+            };
             let mut points = vec![FS_POINTF { x: 0.0, y: 0.0 }; n as usize];
             if n > 0 {
-                unsafe { self.lib.FPDFAnnot_GetInkListPath(self.handle, i, points.as_mut_ptr(), n) };
+                unsafe {
+                    self.lib
+                        .FPDFAnnot_GetInkListPath(self.handle, i, points.as_mut_ptr(), n)
+                };
             }
             out.push(points.iter().map(|p| (p.x, p.y)).collect());
         }
@@ -619,7 +850,11 @@ impl Annot<'_> {
 
     pub fn add_ink_stroke(&self, points: &[(f32, f32)]) -> bool {
         let raw: Vec<FS_POINTF> = points.iter().map(|&(x, y)| FS_POINTF { x, y }).collect();
-        unsafe { self.lib.FPDFAnnot_AddInkStroke(self.handle, raw.as_ptr(), raw.len()) >= 0 }
+        unsafe {
+            self.lib
+                .FPDFAnnot_AddInkStroke(self.handle, raw.as_ptr(), raw.len())
+                >= 0
+        }
     }
 
     /// The drawing instructions of the normal appearance, if the annotation has one.
@@ -638,7 +873,11 @@ impl Annot<'_> {
 
     pub fn set_printable(&self) -> bool {
         let flags = unsafe { self.lib.FPDFAnnot_GetFlags(self.handle) };
-        unsafe { self.lib.FPDFAnnot_SetFlags(self.handle, flags | ANNOT_FLAG_PRINT) != 0 }
+        unsafe {
+            self.lib
+                .FPDFAnnot_SetFlags(self.handle, flags | ANNOT_FLAG_PRINT)
+                != 0
+        }
     }
 }
 

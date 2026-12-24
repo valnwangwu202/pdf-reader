@@ -41,7 +41,10 @@ export class AnnotationStore {
     private readonly doc: number,
     private readonly pageCount: number,
     private readonly backend: Backend,
+    /** True when the document already has unsaved changes of another kind (its pages were changed). */
+    startDirty = false,
   ) {
+    if (startDirty) this.savedAt = -1;
     this.snapshot = this.makeSnapshot();
   }
 

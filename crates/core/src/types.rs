@@ -200,11 +200,23 @@ pub struct Annotation {
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum PageEdit {
     /// Turns pages by a number of clockwise quarter turns (negative for anticlockwise).
-    Rotate { pages: Vec<u32>, turns: i32 },
-    Delete { pages: Vec<u32> },
+    Rotate {
+        pages: Vec<u32>,
+        turns: i32,
+    },
+    Delete {
+        pages: Vec<u32>,
+    },
     /// Moves pages so they sit together, in the order given, starting at position `to`
     /// of the document as it will be afterwards.
-    Move { pages: Vec<u32>, to: u32 },
+    Move {
+        pages: Vec<u32>,
+        to: u32,
+    },
     /// Inserts every page of another PDF before page `at` (use the page count to append).
-    Insert { path: String, password: Option<String>, at: u32 },
+    Insert {
+        path: String,
+        password: Option<String>,
+        at: u32,
+    },
 }

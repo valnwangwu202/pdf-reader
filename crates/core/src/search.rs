@@ -27,9 +27,18 @@ pub struct Needle {
 
 impl Needle {
     pub fn new(query: &str, options: SearchOptions) -> Self {
-        let exact: Vec<char> = query.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
+        let exact: Vec<char> = query
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .collect();
         let folded = exact.iter().map(|c| fold(*c, false)).collect();
-        Needle { exact, folded, options }
+        Needle {
+            exact,
+            folded,
+            options,
+        }
     }
     pub fn is_empty(&self) -> bool {
         self.exact.is_empty()
@@ -77,7 +86,11 @@ impl SearchText {
             }
         }
         let folded = exact.iter().map(|c| fold(*c, false)).collect();
-        SearchText { exact, folded, origin }
+        SearchText {
+            exact,
+            folded,
+            origin,
+        }
     }
 
     /// Returns inclusive (first, last) original character indices for every match.
@@ -97,7 +110,9 @@ impl SearchText {
                 let end = i + pat.len();
                 let whole = !needle.options.whole_word
                     || ((i == 0 || !is_word(hay[i - 1]) || !is_word(pat[0]))
-                        && (end == hay.len() || !is_word(hay[end]) || !is_word(pat[pat.len() - 1])));
+                        && (end == hay.len()
+                            || !is_word(hay[end])
+                            || !is_word(pat[pat.len() - 1])));
                 if whole {
                     out.push((self.origin[i], self.origin[end - 1]));
                     i = end;
@@ -121,7 +136,9 @@ pub fn line_rects(text: &PageText, first: usize, last: usize) -> Vec<Rect> {
         }
         match rects.last_mut() {
             // Same line if the boxes overlap vertically by at least half the smaller height.
-            Some(r) if (r.y + r.h).min(y + h) - r.y.max(y) > 0.5 * r.h.min(h) && x + w >= r.x - r.h => {
+            Some(r)
+                if (r.y + r.h).min(y + h) - r.y.max(y) > 0.5 * r.h.min(h) && x + w >= r.x - r.h =>
+            {
                 let right = (r.x + r.w).max(x + w);
                 let bottom = (r.y + r.h).max(y + h);
                 r.x = r.x.min(x);
@@ -175,23 +192,53 @@ mod tests {
 
     #[test]
     fn ignores_case_by_default() {
-        assert_eq!(find("Hello World", "world", SearchOptions::default()), vec![(6, 10)]);
-        let case = SearchOptions { match_case: true, ..Default::default() };
+        assert_eq!(
+            find("Hello World", "world", SearchOptions::default()),
+            vec![(6, 10)]
+        );
+        let case = SearchOptions {
+            match_case: true,
+            ..Default::default()
+        };
         assert!(find("Hello World", "world", case).is_empty());
         assert_eq!(find("Hello World", "World", case), vec![(6, 10)]);
     }
 
     #[test]
     fn matches_across_line_breaks_and_hyphenation() {
-        assert_eq!(find("annual\r\nreport", "annual report", SearchOptions::default()), vec![(0, 13)]);
-        assert_eq!(find("an exam\u{2}\r\nple here", "example", SearchOptions::default()).len(), 1);
+        assert_eq!(
+            find(
+                "annual\r\nreport",
+                "annual report",
+                SearchOptions::default()
+            ),
+            vec![(0, 13)]
+        );
+        assert_eq!(
+            find(
+                "an exam\u{2}\r\nple here",
+                "example",
+                SearchOptions::default()
+            )
+            .len(),
+            1
+        );
     }
 
     #[test]
     fn whole_word_respects_boundaries() {
-        let whole = SearchOptions { whole_word: true, ..Default::default() };
-        assert_eq!(find("cat concat cat.", "cat", whole), vec![(0, 2), (11, 13)]);
-        assert_eq!(find("cat concat cat.", "cat", SearchOptions::default()).len(), 3);
+        let whole = SearchOptions {
+            whole_word: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            find("cat concat cat.", "cat", whole),
+            vec![(0, 2), (11, 13)]
+        );
+        assert_eq!(
+            find("cat concat cat.", "cat", SearchOptions::default()).len(),
+            3
+        );
     }
 
     #[test]
@@ -205,10 +252,20 @@ mod tests {
         // "ab" on one line and "c" on the next.
         let text = PageText {
             text: "abc".into(),
-            boxes: vec![10.0, 10.0, 5.0, 10.0, 15.0, 10.0, 5.0, 10.0, 10.0, 30.0, 5.0, 10.0],
+            boxes: vec![
+                10.0, 10.0, 5.0, 10.0, 15.0, 10.0, 5.0, 10.0, 10.0, 30.0, 5.0, 10.0,
+            ],
         };
         let rects = line_rects(&text, 0, 2);
         assert_eq!(rects.len(), 2);
-        assert_eq!(rects[0], Rect { x: 10.0, y: 10.0, w: 10.0, h: 10.0 });
+        assert_eq!(
+            rects[0],
+            Rect {
+                x: 10.0,
+                y: 10.0,
+                w: 10.0,
+                h: 10.0
+            }
+        );
     }
 }

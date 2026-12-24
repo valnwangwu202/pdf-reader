@@ -171,6 +171,14 @@ export function newTicket(): number {
 
 type SearchEvent = { event: "hits"; hits: SearchHit[] } | { event: "progress"; pagesDone: number };
 
+/** A change to the pages of a document. Page numbers start at 0 and refer to the document before the change. */
+export type PageEdit =
+  | { op: "rotate"; pages: number[]; turns: number }
+  | { op: "delete"; pages: number[] }
+  /** The pages end up together, in the order given, starting at position `to` of the result. */
+  | { op: "move"; pages: number[]; to: number }
+  | { op: "insert"; path: string; password?: string | null; at: number };
+
 export interface Backend {
   takePendingFiles(): Promise<string[]>;
   openDocument(path: string, password?: string): Promise<DocInfo>;
@@ -199,6 +207,10 @@ export interface Backend {
   setAnnotationContents(doc: number, page: number, id: string, contents: string): Promise<Annotation>;
   /** Saves over the document's own file, or to `path`. */
   saveDocument(doc: number, path?: string): Promise<DocInfo>;
+  /** Changes the pages; returns the document's new shape. Nothing is written until it is saved. */
+  editPages(doc: number, edit: PageEdit): Promise<DocInfo>;
+  /** Writes the chosen pages, in the order given, to a new PDF. */
+  extractPages(doc: number, pages: number[], path: string): Promise<void>;
 }
 
 export const backend: Backend = {
@@ -227,4 +239,6 @@ export const backend: Backend = {
   removeAnnotation: (doc, page, id) => invoke("remove_annotation", { doc, page, id }),
   setAnnotationContents: (doc, page, id, contents) => invoke("set_annotation_contents", { doc, page, id, contents }),
   saveDocument: (doc, path) => invoke("save_document", { doc, path: path ?? null }),
+  editPages: (doc, edit) => invoke("edit_pages", { doc, edit }),
+  extractPages: (doc, pages, path) => invoke("extract_pages", { doc, pages, path }),
 };

@@ -61,6 +61,8 @@ pub fn run() {
             commands::remove_annotation,
             commands::set_annotation_contents,
             commands::save_document,
+            commands::edit_pages,
+            commands::extract_pages,
         ])
         .run(tauri::generate_context!())
         .expect("the application failed to start");

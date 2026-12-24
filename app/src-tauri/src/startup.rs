@@ -39,12 +39,22 @@ pub fn find_pdfium(app: &AppHandle) -> Result<PathBuf, String> {
         let (platform, sub) = if cfg!(windows) {
             ("win-x64", "bin")
         } else if cfg!(target_os = "macos") {
-            (if cfg!(target_arch = "aarch64") { "mac-arm64" } else { "mac-x64" }, "lib")
+            (
+                if cfg!(target_arch = "aarch64") {
+                    "mac-arm64"
+                } else {
+                    "mac-x64"
+                },
+                "lib",
+            )
         } else {
             ("linux-x64", "lib")
         };
         candidates.push(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium").join(platform).join(sub),
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../vendor/pdfium")
+                .join(platform)
+                .join(sub),
         );
     }
     candidates
@@ -55,7 +65,11 @@ pub fn find_pdfium(app: &AppHandle) -> Result<PathBuf, String> {
             format!(
                 "{} was not found. Looked in: {}",
                 library_file(),
-                candidates.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", ")
+                candidates
+                    .iter()
+                    .map(|c| c.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         })
 }
@@ -85,8 +99,16 @@ mod tests {
 
     #[test]
     fn keeps_only_pdf_arguments() {
-        let args: Vec<String> =
-            ["app.exe", "--flag", "/docs/a.pdf", "notes.txt", "/docs/B.PDF"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = [
+            "app.exe",
+            "--flag",
+            "/docs/a.pdf",
+            "notes.txt",
+            "/docs/B.PDF",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         assert_eq!(pdf_paths(&args, None), vec!["/docs/a.pdf", "/docs/B.PDF"]);
     }
 

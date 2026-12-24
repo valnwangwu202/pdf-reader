@@ -281,6 +281,7 @@ export function App() {
                 setTabs((old) => old.map((t) => (t.key === tab.key ? { ...t, path: info.path } : t)));
                 setRecent(addRecentFile(info.path));
               }}
+              onPagesChanged={(info) => setTabs((old) => old.map((t) => (t.key === tab.key ? { ...t, doc: { ...info, path: t.doc.path } } : t)))}
               registerSave={(save) => {
                 if (save) savers.current.set(tab.key, save);
                 else savers.current.delete(tab.key);

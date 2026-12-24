@@ -18,23 +18,37 @@ fn fixture(name: &str) -> PathBuf {
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
     ENGINE.get_or_init(|| {
-        let dir = std::env::var_os("PDFIUM_DIR").map(PathBuf::from).unwrap_or_else(|| {
-            let (platform, sub) = if cfg!(windows) {
-                ("win-x64", "bin")
-            } else if cfg!(target_os = "macos") {
-                ("mac-arm64", "lib")
-            } else {
-                ("linux-x64", "lib")
-            };
-            root().join("vendor/pdfium").join(platform).join(sub)
-        });
+        let dir = std::env::var_os("PDFIUM_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let (platform, sub) = if cfg!(windows) {
+                    ("win-x64", "bin")
+                } else if cfg!(target_os = "macos") {
+                    ("mac-arm64", "lib")
+                } else {
+                    ("linux-x64", "lib")
+                };
+                root().join("vendor/pdfium").join(platform).join(sub)
+            });
         Engine::start(&dir).expect("PDFium should load; run scripts/fetch-pdfium first")
     })
 }
 
 fn tile(doc: DocId, page: u32, scale: f32, x: i32, y: i32, w: u32, h: u32) -> Tile {
     engine()
-        .render_tile(TileRequest { doc, page, scale, x, y, w, h }, Priority::Visible, CancelToken::new())
+        .render_tile(
+            TileRequest {
+                doc,
+                page,
+                scale,
+                x,
+                y,
+                w,
+                h,
+            },
+            Priority::Visible,
+            CancelToken::new(),
+        )
         .unwrap()
 }
 
@@ -55,25 +69,45 @@ fn opens_a_document_and_reports_its_shape() {
     assert_eq!(info.author.as_deref(), Some("Test Author"));
     assert!(info.has_outline && info.can_copy && info.can_print);
     engine().close(info.id).unwrap();
-    assert_eq!(engine().page_text(info.id, 0).unwrap_err(), Error::UnknownDocument);
+    assert_eq!(
+        engine().page_text(info.id, 0).unwrap_err(),
+        Error::UnknownDocument
+    );
 }
 
 #[test]
 fn reports_clear_errors_for_files_it_cannot_open() {
-    assert!(matches!(engine().open(fixture("missing.pdf"), None), Err(Error::Io(_))));
-    assert_eq!(engine().open(fixture("broken.pdf"), None).unwrap_err(), Error::InvalidPdf);
+    assert!(matches!(
+        engine().open(fixture("missing.pdf"), None),
+        Err(Error::Io(_))
+    ));
+    assert_eq!(
+        engine().open(fixture("broken.pdf"), None).unwrap_err(),
+        Error::InvalidPdf
+    );
 }
 
 #[test]
 fn password_protected_files_need_the_right_password() {
-    assert_eq!(engine().open(fixture("encrypted.pdf"), None).unwrap_err(), Error::PasswordRequired);
     assert_eq!(
-        engine().open(fixture("encrypted.pdf"), Some("wrong".into())).unwrap_err(),
+        engine().open(fixture("encrypted.pdf"), None).unwrap_err(),
         Error::PasswordRequired
     );
-    let info = engine().open(fixture("encrypted.pdf"), Some("secret".into())).unwrap();
+    assert_eq!(
+        engine()
+            .open(fixture("encrypted.pdf"), Some("wrong".into()))
+            .unwrap_err(),
+        Error::PasswordRequired
+    );
+    let info = engine()
+        .open(fixture("encrypted.pdf"), Some("secret".into()))
+        .unwrap();
     assert_eq!(info.page_count, 3);
-    assert!(engine().page_text(info.id, 0).unwrap().text.contains("Chapter One"));
+    assert!(engine()
+        .page_text(info.id, 0)
+        .unwrap()
+        .text
+        .contains("Chapter One"));
     engine().close(info.id).unwrap();
 }
 
@@ -82,13 +116,24 @@ fn reads_the_outline_with_nesting_and_targets() {
     let info = engine().open(fixture("basic.pdf"), None).unwrap();
     let outline = engine().outline(info.id).unwrap();
     assert_eq!(outline.len(), 2);
-    assert_eq!((outline[0].title.as_str(), outline[0].page), ("Chapter One", Some(0)));
-    assert_eq!((outline[1].title.as_str(), outline[1].page), ("Chapter Two", Some(1)));
+    assert_eq!(
+        (outline[0].title.as_str(), outline[0].page),
+        ("Chapter One", Some(0))
+    );
+    assert_eq!(
+        (outline[1].title.as_str(), outline[1].page),
+        ("Chapter Two", Some(1))
+    );
     assert_eq!(outline[1].children.len(), 1);
     let section = &outline[1].children[0];
-    assert_eq!((section.title.as_str(), section.page), ("Section 2.1", Some(1)));
+    assert_eq!(
+        (section.title.as_str(), section.page),
+        ("Section 2.1", Some(1))
+    );
     // The section bookmark was placed 300pt below the top of the page.
-    let y = engine().view_y(info.id, 1, section.y.expect("section has a position")).unwrap();
+    let y = engine()
+        .view_y(info.id, 1, section.y.expect("section has a position"))
+        .unwrap();
     assert!((y - 300.0).abs() < 1.0, "view y was {y}");
     engine().close(info.id).unwrap();
 }
@@ -102,7 +147,10 @@ fn extracts_text_with_a_box_per_character() {
     // "Chapter One" is 24pt type with its baseline 100pt from the top, starting 72pt in.
     let (x, y, w, h) = (text.boxes[0], text.boxes[1], text.boxes[2], text.boxes[3]);
     assert!((x - 72.0).abs() < 2.0, "x {x}");
-    assert!(y > 70.0 && y < 90.0 && y + h > 99.0 && y + h < 112.0, "y {y} h {h}");
+    assert!(
+        y > 70.0 && y < 90.0 && y + h > 99.0 && y + h < 112.0,
+        "y {y} h {h}"
+    );
     assert!(w > 10.0 && w < 24.0, "w {w}");
     engine().close(info.id).unwrap();
 }
@@ -126,7 +174,9 @@ fn finds_links_to_pages_and_to_the_web() {
 fn searches_pages_including_phrases_that_wrap() {
     let info = engine().open(fixture("basic.pdf"), None).unwrap();
     let find = |page, query: &str, options| {
-        engine().search_page(info.id, page, query, options, CancelToken::new()).unwrap()
+        engine()
+            .search_page(info.id, page, query, options, CancelToken::new())
+            .unwrap()
     };
     let plain = SearchOptions::default();
 
@@ -140,9 +190,42 @@ fn searches_pages_including_phrases_that_wrap() {
     assert_eq!(find(0, "example", plain).len(), 2);
     assert_eq!(find(1, "EXAMPLE", plain).len(), 1);
     assert_eq!(find(2, "example", plain).len(), 0);
-    assert_eq!(find(0, "Example", SearchOptions { match_case: true, whole_word: false }).len(), 1);
-    assert_eq!(find(0, "case", SearchOptions { match_case: false, whole_word: true }).len(), 0);
-    assert_eq!(find(0, "cases", SearchOptions { match_case: false, whole_word: true }).len(), 1);
+    assert_eq!(
+        find(
+            0,
+            "Example",
+            SearchOptions {
+                match_case: true,
+                whole_word: false
+            }
+        )
+        .len(),
+        1
+    );
+    assert_eq!(
+        find(
+            0,
+            "case",
+            SearchOptions {
+                match_case: false,
+                whole_word: true
+            }
+        )
+        .len(),
+        0
+    );
+    assert_eq!(
+        find(
+            0,
+            "cases",
+            SearchOptions {
+                match_case: false,
+                whole_word: true
+            }
+        )
+        .len(),
+        1
+    );
     assert!(find(0, "   ", plain).is_empty());
     engine().close(info.id).unwrap();
 }
@@ -168,9 +251,16 @@ fn renders_pages_and_tiles_agree_with_a_full_render() {
             let a = ((row * tw) * 4) as usize;
             let b = (((ty + row) * w + tx) * 4) as usize;
             let len = (tw * 4) as usize;
-            differing += part.rgba[a..a + len].iter().zip(&whole.rgba[b..b + len]).filter(|(p, q)| p != q).count();
+            differing += part.rgba[a..a + len]
+                .iter()
+                .zip(&whole.rgba[b..b + len])
+                .filter(|(p, q)| p != q)
+                .count();
         }
-        assert_eq!(differing, 0, "tile at {tx},{ty} differs from the full render in {differing} bytes");
+        assert_eq!(
+            differing, 0,
+            "tile at {tx},{ty} differs from the full render in {differing} bytes"
+        );
     }
     engine().close(info.id).unwrap();
 }
@@ -179,16 +269,47 @@ fn renders_pages_and_tiles_agree_with_a_full_render() {
 fn rejects_bad_render_requests() {
     let info = engine().open(fixture("basic.pdf"), None).unwrap();
     let ask = |req| engine().render_tile(req, Priority::Visible, CancelToken::new());
-    let ok = TileRequest { doc: info.id, page: 0, scale: 1.0, x: 0, y: 0, w: 10, h: 10 };
+    let ok = TileRequest {
+        doc: info.id,
+        page: 0,
+        scale: 1.0,
+        x: 0,
+        y: 0,
+        w: 10,
+        h: 10,
+    };
     assert!(ask(ok).is_ok());
-    assert!(matches!(ask(TileRequest { w: 0, ..ok }), Err(Error::BadRequest(_))));
-    assert!(matches!(ask(TileRequest { w: MAX_TILE_EDGE + 1, ..ok }), Err(Error::BadRequest(_))));
-    assert!(matches!(ask(TileRequest { scale: f32::NAN, ..ok }), Err(Error::BadRequest(_))));
-    assert_eq!(ask(TileRequest { page: 3, ..ok }).unwrap_err(), Error::PageOutOfRange(3));
+    assert!(matches!(
+        ask(TileRequest { w: 0, ..ok }),
+        Err(Error::BadRequest(_))
+    ));
+    assert!(matches!(
+        ask(TileRequest {
+            w: MAX_TILE_EDGE + 1,
+            ..ok
+        }),
+        Err(Error::BadRequest(_))
+    ));
+    assert!(matches!(
+        ask(TileRequest {
+            scale: f32::NAN,
+            ..ok
+        }),
+        Err(Error::BadRequest(_))
+    ));
+    assert_eq!(
+        ask(TileRequest { page: 3, ..ok }).unwrap_err(),
+        Error::PageOutOfRange(3)
+    );
 
     let cancelled = CancelToken::new();
     cancelled.cancel();
-    assert_eq!(engine().render_tile(ok, Priority::Visible, cancelled).unwrap_err(), Error::Cancelled);
+    assert_eq!(
+        engine()
+            .render_tile(ok, Priority::Visible, cancelled)
+            .unwrap_err(),
+        Error::Cancelled
+    );
     engine().close(info.id).unwrap();
 }
 
@@ -200,7 +321,11 @@ fn geometry_matches_the_render_on_rotated_and_cropped_pages() {
     assert_eq!(info.page_count, 4);
     for page in 0..4u32 {
         let size = info.pages[page as usize];
-        let expect = if page % 2 == 0 { (512.0, 712.0) } else { (712.0, 512.0) };
+        let expect = if page % 2 == 0 {
+            (512.0, 712.0)
+        } else {
+            (712.0, 512.0)
+        };
         assert_eq!((size.w, size.h), expect, "page {page}");
 
         let (w, h) = (size.w as u32, size.h as u32);
@@ -219,25 +344,43 @@ fn geometry_matches_the_render_on_rotated_and_cropped_pages() {
         };
 
         let text = engine().page_text(info.id, page).unwrap();
-        assert!(text.text.starts_with("MARKER"), "page {page}: {:?}", text.text);
+        assert!(
+            text.text.starts_with("MARKER"),
+            "page {page}: {:?}",
+            text.text
+        );
         let mut total_dark = 0;
         for i in 0..6 {
             let b = &text.boxes[i * 4..i * 4 + 4];
-            assert!(b[0] >= 0.0 && b[1] >= 0.0 && b[0] + b[2] <= size.w && b[1] + b[3] <= size.h, "page {page}");
+            assert!(
+                b[0] >= 0.0 && b[1] >= 0.0 && b[0] + b[2] <= size.w && b[1] + b[3] <= size.h,
+                "page {page}"
+            );
             let inside = dark(b[0], b[1], b[2], b[3]);
-            assert!(inside > 10, "page {page} char {i}: only {inside} dark pixels inside its box");
+            assert!(
+                inside > 10,
+                "page {page} char {i}: only {inside} dark pixels inside its box"
+            );
             total_dark += inside;
         }
         // Nearly all the ink on the page is inside the six character boxes.
         let all_dark = dark(0.0, 0.0, size.w, size.h);
-        assert!(total_dark as f32 > all_dark as f32 * 0.9, "page {page}: {total_dark} of {all_dark}");
+        assert!(
+            total_dark as f32 > all_dark as f32 * 0.9,
+            "page {page}: {total_dark} of {all_dark}"
+        );
 
         // The blue square spans user-space y 100..150; its centre maps into the square.
         let vy = engine().view_y(info.id, page, 125.0).unwrap();
         if page % 2 == 0 {
             let row = vy.round() as u32;
-            let blue = (0..w).filter(|x| pixel(&img, *x, row) == [0, 0, 255, 255]).count();
-            assert!((45..=55).contains(&blue), "page {page}: {blue} blue pixels on row {row}");
+            let blue = (0..w)
+                .filter(|x| pixel(&img, *x, row) == [0, 0, 255, 255])
+                .count();
+            assert!(
+                (45..=55).contains(&blue),
+                "page {page}: {blue} blue pixels on row {row}"
+            );
         }
     }
     engine().close(info.id).unwrap();
@@ -253,13 +396,22 @@ fn handles_a_long_document_quickly() {
     let start = Instant::now();
     let first = tile(info.id, 0, 1.5, 0, 0, 893, 1024);
     let first_tile = start.elapsed();
-    assert!(first.rgba.iter().any(|b| *b < 128), "the page should not be blank");
+    assert!(
+        first.rgba.iter().any(|b| *b < 128),
+        "the page should not be blank"
+    );
 
     let start = Instant::now();
     let mut found = Vec::new();
     for page in 0..info.page_count {
         let hits = engine()
-            .search_page(info.id, page, "needle is hidden", SearchOptions::default(), CancelToken::new())
+            .search_page(
+                info.id,
+                page,
+                "needle is hidden",
+                SearchOptions::default(),
+                CancelToken::new(),
+            )
             .unwrap();
         found.extend(hits);
     }
@@ -269,12 +421,23 @@ fn handles_a_long_document_quickly() {
 
     let start = Instant::now();
     for page in 0..info.page_count {
-        engine().search_page(info.id, page, "lazy cat", SearchOptions::default(), CancelToken::new()).unwrap();
+        engine()
+            .search_page(
+                info.id,
+                page,
+                "lazy cat",
+                SearchOptions::default(),
+                CancelToken::new(),
+            )
+            .unwrap();
     }
     let searched_again = start.elapsed();
 
     eprintln!("open {opened:?}, first tile {first_tile:?}, search {searched:?}, repeat search {searched_again:?}");
     assert!(opened.as_millis() < 1000, "open took {opened:?}");
-    assert!(first_tile.as_millis() < 1000, "first tile took {first_tile:?}");
+    assert!(
+        first_tile.as_millis() < 1000,
+        "first tile took {first_tile:?}"
+    );
     engine().close(info.id).unwrap();
 }

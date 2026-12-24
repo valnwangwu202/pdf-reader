@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { groupOf, loadStyles, saveStyles } from "../annotations/palette";
 import { AnnotationStore } from "../annotations/store";
-import { describeError, type Backend, type DocInfo } from "../backend";
+import { describeError, isEngineError, type Backend, type DocInfo, type PageEdit } from "../backend";
 import { savedPosition, savePosition } from "../lib/storage";
 import { PreviewCache } from "../viewer/previews";
 import { Viewer, type MarkupTool, type Tool, type ToolStyle, type ViewState } from "../viewer/Viewer";
@@ -28,6 +28,8 @@ interface Props {
   onDirtyChange(dirty: boolean): void;
   /** The document was written to disk (possibly under a new name). */
   onSaved(info: DocInfo): void;
+  /** The pages were changed (rotated, deleted, moved, added): the document has a new shape. */
+  onPagesChanged(info: DocInfo): void;
   /** Hands the app a way to save this document, e.g. when closing it. Resolves to false if it was not saved. */
   registerSave(save: (() => Promise<boolean>) | null): void;
 }
@@ -35,11 +37,13 @@ interface Props {
 type Panel = "pages" | "bookmarks" | "comments";
 
 /** One open document: its toolbar, side panel, page view and find bar. */
-export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, onDirtyChange, onSaved, registerSave }: Props) {
+export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, onDirtyChange, onSaved, onPagesChanged, registerSave }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const viewer = useRef<Viewer | null>(null);
   const previews = useMemo(() => new PreviewCache(doc, backend), [doc, backend]);
-  const store = useMemo(() => new AnnotationStore(doc.id, doc.pageCount, backend), [doc, backend]);
+  // True from a change to the pages until the next save. Annotations keep their own count.
+  const pagesDirty = useRef(false);
+  const store = useMemo(() => new AnnotationStore(doc.id, doc.pageCount, backend, pagesDirty.current), [doc, backend]);
   const edits = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [tool, setToolState] = useState<Tool>("select");
   const [styles, setStyles] = useState(loadStyles);
@@ -51,8 +55,8 @@ export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, o
   const [findFocus, setFindFocus] = useState(0);
   const [printOpen, setPrintOpen] = useState(false);
 
-  const callbacks = useRef({ onOpenUrl, onNotice, onDirtyChange, onSaved, registerSave });
-  callbacks.current = { onOpenUrl, onNotice, onDirtyChange, onSaved, registerSave };
+  const callbacks = useRef({ onOpenUrl, onNotice, onDirtyChange, onSaved, onPagesChanged, registerSave });
+  callbacks.current = { onOpenUrl, onNotice, onDirtyChange, onSaved, onPagesChanged, registerSave };
   const fail = useCallback((e: unknown) => callbacks.current.onNotice(describeError(e)), []);
 
   useEffect(() => {
@@ -139,6 +143,7 @@ export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, o
       try {
         await store.settled();
         const info = await backend.saveDocument(doc.id, target);
+        pagesDirty.current = false;
         store.markSaved();
         callbacks.current.onSaved(info);
         callbacks.current.onNotice(saveAs ? "Saved a copy and switched to it." : "Saved.");
@@ -149,6 +154,60 @@ export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, o
       }
     },
     [backend, doc, path, store],
+  );
+
+  // ---- pages ----------------------------------------------------------------------
+
+  const editPages = useCallback(
+    async (edit: PageEdit): Promise<boolean> => {
+      try {
+        // Let annotation changes that are on their way finish first: they name pages by number.
+        await store.settled();
+        const info = await backend.editPages(doc.id, edit);
+        pagesDirty.current = true;
+        // The view is rebuilt around the new pages; this keeps the reader's place.
+        const instance = viewer.current;
+        if (instance) {
+          const state = instance.getState();
+          savePosition(doc.path, { ...instance.getPosition(), zoom: state.zoom, fit: state.fit });
+        }
+        callbacks.current.onPagesChanged(info);
+        return true;
+      } catch (e) {
+        const locked = isEngineError(e) && e.kind === "passwordRequired";
+        callbacks.current.onNotice(
+          locked ? "That file is locked with a password. Open it on its own first and save a copy without the password." : `Could not change the pages: ${describeError(e)}`,
+        );
+        return false;
+      }
+    },
+    [backend, doc, store],
+  );
+
+  const extractPages = useCallback(
+    async (pages: number[]) => {
+      const base = path.replace(/\.pdf$/i, "");
+      const label = pages.length === 1 ? `page ${pages[0]! + 1}` : "pages";
+      const chosen = await saveDialog({ defaultPath: `${base} - ${label}.pdf`, filters: [{ name: "PDF documents", extensions: ["pdf"] }] });
+      if (!chosen) return;
+      try {
+        await store.settled();
+        await backend.extractPages(doc.id, pages, chosen);
+        callbacks.current.onNotice(pages.length === 1 ? "Saved the page as a new PDF." : `Saved ${pages.length} pages as a new PDF.`);
+      } catch (e) {
+        callbacks.current.onNotice(`Could not save the pages: ${describeError(e)}`);
+      }
+    },
+    [backend, doc, path, store],
+  );
+
+  const insertPages = useCallback(
+    async (at: number) => {
+      const chosen = await openDialog({ multiple: false, filters: [{ name: "PDF documents", extensions: ["pdf"] }] });
+      if (typeof chosen !== "string") return;
+      if (await editPages({ op: "insert", path: chosen, at })) callbacks.current.onNotice("Added the pages. Save to keep them.");
+    },
+    [editPages],
   );
 
   useEffect(() => callbacks.current.onDirtyChange(edits.dirty), [edits.dirty]);
@@ -167,10 +226,11 @@ export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, o
       const hooks = window as unknown as { __viewer?: Viewer; __annotations?: AnnotationStore };
       hooks.__viewer = instance;
       hooks.__annotations = store;
+      (window as unknown as { __editPages?: typeof editPages }).__editPages = editPages;
     } else {
       instance.suspend();
     }
-  }, [active, store]);
+  }, [active, store, editPages]);
 
   const find = useFind(
     doc,
@@ -380,7 +440,11 @@ export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, o
               </button>
             </div>
             {panel === "pages" ? (
-              <Thumbnails doc={doc} previews={previews} currentPage={view.page} onSelect={(page) => viewer.current?.goToPage(page)} />
+              <Thumbnails doc={doc} previews={previews} currentPage={view.page} onSelect={(page) => viewer.current?.goToPage(page)}
+                onEdit={editPages}
+                onExtract={(pages) => void extractPages(pages)}
+                onInsert={(at) => void insertPages(at)}
+              />
             ) : panel === "bookmarks" ? (
               <Outline doc={doc} backend={backend} onNavigate={(item) => void viewer.current?.followLink(item)} />
             ) : (

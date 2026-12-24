@@ -150,6 +150,30 @@ export const IconTrash = () => (
     <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
   </Icon>
 );
+export const IconRotateLeft = () => (
+  <Icon>
+    <path d="M4 5v5h5" />
+    <path d="M4.6 10A8 8 0 1 1 6 17" />
+  </Icon>
+);
+export const IconRotateRight = () => (
+  <Icon>
+    <path d="M20 5v5h-5" />
+    <path d="M19.4 10A8 8 0 1 0 18 17" />
+  </Icon>
+);
+export const IconExtract = () => (
+  <Icon>
+    <path d="M13 4H6v16h12V9z" />
+    <path d="M13 4v5h5M12 18v-6M9.5 14.5L12 12l2.500 2.500" />
+  </Icon>
+);
+export const IconInsert = () => (
+  <Icon>
+    <path d="M13 4H6v16h12V9z" />
+    <path d="M13 4v5h5M12 12v6M9 15h6" />
+  </Icon>
+);
 export const IconText = () => (
   <Icon>
     <path d="M5 6V4h14v2M12 4v16M9 20h6" />

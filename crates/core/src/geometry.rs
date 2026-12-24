@@ -25,21 +25,50 @@ impl PageGeometry {
     #[cfg(test)]
     pub fn new(left: f32, bottom: f32, box_w: f32, box_h: f32, turns: u8) -> Self {
         let turns = turns % 4;
-        let (view_w, view_h) = if turns % 2 == 0 { (box_w, box_h) } else { (box_h, box_w) };
-        PageGeometry { left, bottom, box_w, box_h, turns, view_w, view_h }
+        let (view_w, view_h) = if turns % 2 == 0 {
+            (box_w, box_h)
+        } else {
+            (box_h, box_w)
+        };
+        PageGeometry {
+            left,
+            bottom,
+            box_w,
+            box_h,
+            turns,
+            view_w,
+            view_h,
+        }
     }
 
     pub fn of(page: &Page) -> Self {
         let turns = page.turns();
         let (view_w, view_h) = page.size();
-        let (box_w, box_h) = if turns % 2 == 0 { (view_w, view_h) } else { (view_h, view_w) };
+        let (box_w, box_h) = if turns % 2 == 0 {
+            (view_w, view_h)
+        } else {
+            (view_h, view_w)
+        };
         // The visible box is the crop box clipped to the media box. If the file does not
         // give one that matches the page size, fall back to an origin at zero.
         let (left, bottom) = match page.bounding_box() {
-            Some(b) if (b.right - b.left - box_w).abs() < 0.5 && (b.top - b.bottom - box_h).abs() < 0.5 => (b.left, b.bottom),
+            Some(b)
+                if (b.right - b.left - box_w).abs() < 0.5
+                    && (b.top - b.bottom - box_h).abs() < 0.5 =>
+            {
+                (b.left, b.bottom)
+            }
             _ => (0.0, 0.0),
         };
-        PageGeometry { left, bottom, box_w, box_h, turns, view_w, view_h }
+        PageGeometry {
+            left,
+            bottom,
+            box_w,
+            box_h,
+            turns,
+            view_w,
+            view_h,
+        }
     }
 
     /// Maps a point in user space to view space.
@@ -76,13 +105,23 @@ impl PageGeometry {
     pub fn rect_to_view(&self, r: &UserRect) -> Rect {
         let (x1, y1) = self.to_view(r.left, r.bottom);
         let (x2, y2) = self.to_view(r.right, r.top);
-        Rect { x: x1.min(x2), y: y1.min(y2), w: (x1 - x2).abs(), h: (y1 - y2).abs() }
+        Rect {
+            x: x1.min(x2),
+            y: y1.min(y2),
+            w: (x1 - x2).abs(),
+            h: (y1 - y2).abs(),
+        }
     }
 
     pub fn rect_to_user(&self, r: &Rect) -> UserRect {
         let (x1, y1) = self.to_user(r.x, r.y);
         let (x2, y2) = self.to_user(r.x + r.w, r.y + r.h);
-        UserRect { left: x1.min(x2), right: x1.max(x2), bottom: y1.min(y2), top: y1.max(y2) }
+        UserRect {
+            left: x1.min(x2),
+            right: x1.max(x2),
+            bottom: y1.min(y2),
+            top: y1.max(y2),
+        }
     }
 }
 
@@ -99,7 +138,10 @@ mod tests {
                 assert!(vx >= -0.01 && vx <= g.view_w + 0.01, "turns {turns}");
                 assert!(vy >= -0.01 && vy <= g.view_h + 0.01, "turns {turns}");
                 let (ux, uy) = g.to_user(vx, vy);
-                assert!((ux - x).abs() < 0.001 && (uy - y).abs() < 0.001, "turns {turns}");
+                assert!(
+                    (ux - x).abs() < 0.001 && (uy - y).abs() < 0.001,
+                    "turns {turns}"
+                );
             }
         }
     }

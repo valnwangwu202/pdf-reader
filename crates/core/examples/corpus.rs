@@ -50,7 +50,15 @@ fn main() {
             let scale = 1.5f32;
             let w = ((size.w * scale).round() as u32).clamp(1, 1024);
             let h = ((size.h * scale).round() as u32).clamp(1, 1024);
-            let request = TileRequest { doc: info.id, page, scale, x: 0, y: 0, w, h };
+            let request = TileRequest {
+                doc: info.id,
+                page,
+                scale,
+                x: 0,
+                y: 0,
+                w,
+                h,
+            };
             if let Err(e) = engine.render_tile(request, Priority::Visible, CancelToken::new()) {
                 notes.push(format!("page {} render: {e}", page + 1));
             }
@@ -69,7 +77,13 @@ fn main() {
             if let Err(e) = engine.page_links(info.id, page) {
                 notes.push(format!("page {} links: {e}", page + 1));
             }
-            if let Err(e) = engine.search_page(info.id, page, "the", SearchOptions::default(), CancelToken::new()) {
+            if let Err(e) = engine.search_page(
+                info.id,
+                page,
+                "the",
+                SearchOptions::default(),
+                CancelToken::new(),
+            ) {
                 notes.push(format!("page {} search: {e}", page + 1));
             }
         }
@@ -77,16 +91,28 @@ fn main() {
         if edit {
             if let Ok(list) = engine.annotations(info.id, 0) {
                 if let Some(first) = list.first() {
-                    let copy = std::env::temp_dir().join(format!("corpus-edit-{}.pdf", std::process::id()));
+                    let copy = std::env::temp_dir()
+                        .join(format!("corpus-edit-{}.pdf", std::process::id()));
                     let outcome = engine
                         .remove_annotation(info.id, 0, &first.id)
-                        .and_then(|()| engine.add_annotation(info.id, 0, first.draft.clone(), Some(first.id.clone())))
+                        .and_then(|()| {
+                            engine.add_annotation(
+                                info.id,
+                                0,
+                                first.draft.clone(),
+                                Some(first.id.clone()),
+                            )
+                        })
                         .and_then(|_| engine.remove_annotation(info.id, 0, &first.id))
                         .and_then(|()| engine.save(info.id, Some(copy.clone())))
                         .and_then(|_| engine.annotations(info.id, 0));
                     match outcome {
                         Ok(after) if after.len() + 1 == list.len() => edited += 1,
-                        Ok(after) => notes.push(format!("edit: {} annotations became {}", list.len(), after.len())),
+                        Ok(after) => notes.push(format!(
+                            "edit: {} annotations became {}",
+                            list.len(),
+                            after.len()
+                        )),
                         Err(e) => notes.push(format!("edit: {e}")),
                     }
                     std::fs::remove_file(&copy).ok();
