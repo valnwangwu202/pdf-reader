@@ -56,11 +56,24 @@ describe("a window of any size", () => {
     assert.equal(await shown('.tools-inline [data-tool="highlight"]'), false);
     assert.equal(await shown(".tools-menu-button"), true);
     await app.click(".tools-menu-button");
-    assert.match(await app.run(`return document.querySelector('.tools-popover').textContent`), /Highlight text.*Underline text.*Strike through text.*Add a note.*Draw freehand.*Sign/);
+    // The tools come sorted under headings, with lines and shapes in groups of their own.
+    assert.deepEqual(await app.run(`return [...document.querySelectorAll('.tools-popover .menu-heading')].map((h) => h.textContent)`), ["Pointer", "Mark text", "Write", "Draw", "Lines", "Shapes", "Sign"]);
+    const inSection = (title) =>
+      app.run(`const s = [...document.querySelectorAll('.tools-popover .menu-section')].find((x) => x.querySelector('.menu-heading').textContent === arguments[0]); return [...s.querySelectorAll('[data-menu-tool]')].map((b) => b.dataset.menuTool)`, title);
+    assert.deepEqual(await inSection("Lines"), ["line", "arrow", "doubleArrow", "dashed"]);
+    assert.deepEqual(await inSection("Shapes"), ["rectangle", "ellipse", "triangle", "diamond", "pentagon", "hexagon", "star"]);
+    assert.deepEqual(await inSection("Mark text"), ["highlight", "underline", "strikeout"]);
+    // The button keeps its own picture whatever tool is in use.
+    const picture = () => app.run(`return document.querySelector('.tools-menu-button svg').innerHTML`);
+    const before = await picture();
     await shot(app, "layout-tools-menu");
     await app.click('[data-menu-tool="highlight"]');
     assert.equal(await app.run(`return window.__viewer.getTool()`), "highlight");
     assert.equal(await app.run(`return !!document.querySelector('.tools-popover')`), false);
+    await app.click(".tools-menu-button");
+    await app.click('[data-menu-tool="star"]');
+    assert.equal(await app.run(`return window.__viewer.getTool()`), "star");
+    assert.equal(await picture(), before);
     await app.keys("\uE00C");
   });
 

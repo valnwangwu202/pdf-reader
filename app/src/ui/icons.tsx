@@ -269,3 +269,12 @@ export const IconStar = () => (
     <path d="M12 3.500l2.600 5.400 5.900.800-4.300 4.100 1.100 5.900L12 16.900l-5.300 2.800 1.100-5.900-4.300-4.100 5.900-.800z" />
   </Icon>
 );
+
+/** A pencil crossed with a ruler: the whole box of marking tools. */
+export const IconTools = () => (
+  <Icon>
+    <path d="M4 20l1-4L16 5l3 3L8 19z" />
+    <path d="M14 7l3 3" />
+    <path d="M5 4l15 15M8.500 7.500l1.500-1.500M11.500 10.500l1.500-1.500" opacity="0.55" />
+  </Icon>
+);

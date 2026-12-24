@@ -23,6 +23,7 @@ import {
   IconSign,
   IconStrike,
   IconText,
+  IconTools,
   IconUnderline,
   IconUndo,
 } from "./icons";
@@ -85,7 +86,31 @@ const GROUPS: { name: string; title: string; tools: ToolItem[] }[] = [
   },
 ];
 
-const ALL_TOOLS: ToolItem[] = [...TOOLS, ...GROUPS.flatMap((g) => g.tools)];
+const pick = (...names: Tool[]): (ToolItem & { label: string })[] =>
+  names.map((name) => {
+    const item = TOOLS.find((t) => t.tool === name)!;
+    return { ...item, label: LABELS[name] ?? item.title };
+  });
+
+const LABELS: Partial<Record<Tool, string>> = {
+  select: "Select",
+  highlight: "Highlight",
+  underline: "Underline",
+  strikeout: "Strike through",
+  note: "Sticky note",
+  text: "Text box",
+  pen: "Freehand pen",
+};
+
+/** The same tools, sorted under headings, for the menu a narrow window folds them into. */
+const SECTIONS: { title: string; grid?: boolean; tools: (ToolItem & { label: string })[] }[] = [
+  { title: "Pointer", tools: pick("select") },
+  { title: "Mark text", tools: pick("highlight", "underline", "strikeout") },
+  { title: "Write", tools: pick("note", "text") },
+  { title: "Draw", tools: pick("pen") },
+  ...GROUPS.map((g) => ({ title: g.title, grid: true, tools: g.tools.map((t) => ({ ...t, label: t.title })) })),
+  { title: "Sign", tools: [{ tool: "sign" as Tool, title: "Sign: draw your signature and place it", label: "Signature", icon: <IconSign /> }] },
+];
 
 function ToolGroup({ group, tool, onTool }: { group: (typeof GROUPS)[number]; tool: Tool; onTool(tool: Tool): void }) {
   const [open, setOpen] = useState(false);
@@ -163,7 +188,6 @@ export function AnnotationTools(props: Props) {
     window.addEventListener("pointerdown", onDown, true);
     return () => window.removeEventListener("pointerdown", onDown, true);
   }, [toolsOpen]);
-  const current = ALL_TOOLS.find((t) => t.tool === tool);
 
   // Close the colour menu when clicking anywhere else.
   useEffect(() => {
@@ -198,39 +222,43 @@ export function AnnotationTools(props: Props) {
         </button>
       </div>
       <div className="tools-menu" ref={toolsMenu}>
-        <button className={toolsOpen ? "tool tools-menu-button active" : "tool tools-menu-button"} title="Tools for marking up the page" aria-expanded={toolsOpen} onClick={() => setToolsOpen((o) => !o)}>
-          {tool === "sign" ? <IconSign /> : (current?.icon ?? <IconCursor />)}
+        {/* Its own icon, whatever tool is in use: this is the whole box of tools. */}
+        <button
+          className={toolsOpen || tool !== "select" ? "tool tools-menu-button active" : "tool tools-menu-button"}
+          title="Tools for marking up the page"
+          aria-expanded={toolsOpen}
+          aria-haspopup="menu"
+          onClick={() => setToolsOpen((o) => !o)}
+        >
+          <IconTools />
           <IconCaret />
         </button>
         {toolsOpen && (
-          <div className="tools-popover" role="menu">
-            {ALL_TOOLS.map((t) => (
-              <button
-                key={t.tool}
-                role="menuitem"
-                className={tool === t.tool ? "menu-tool active" : "menu-tool"}
-                data-menu-tool={t.tool}
-                onClick={() => {
-                  props.onTool(t.tool);
-                  setToolsOpen(false);
-                }}
-              >
-                {t.icon}
-                <span>{t.title.replace(/ \(.*\)$/, "")}</span>
-              </button>
+          <div className="tools-popover sorted" role="menu">
+            {SECTIONS.map((section) => (
+              <div className="menu-section" key={section.title} role="group" aria-label={section.title}>
+                <div className="menu-heading">{section.title}</div>
+                <div className={section.grid ? "menu-grid" : "menu-rows"}>
+                  {section.tools.map((t) => (
+                    <button
+                      key={t.tool}
+                      role="menuitem"
+                      className={tool === t.tool ? "menu-tool active" : "menu-tool"}
+                      data-menu-tool={t.tool}
+                      title={t.title.replace(/ \(.*\)$/, "")}
+                      onClick={() => {
+                        if (t.tool === "sign") props.onSign();
+                        else props.onTool(t.tool);
+                        setToolsOpen(false);
+                      }}
+                    >
+                      {t.icon}
+                      {!section.grid && <span>{t.label}</span>}
+                    </button>
+                  ))}
+                </div>
+              </div>
             ))}
-            <button
-              role="menuitem"
-              className={tool === "sign" ? "menu-tool active" : "menu-tool"}
-              data-menu-tool="sign"
-              onClick={() => {
-                props.onSign();
-                setToolsOpen(false);
-              }}
-            >
-              <IconSign />
-              <span>Sign</span>
-            </button>
           </div>
         )}
       </div>
