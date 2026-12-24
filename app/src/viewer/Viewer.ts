@@ -1,7 +1,7 @@
 // The scrolling page view. Written against the DOM directly rather than as React
 // components because it redraws on every scroll frame and manages its own canvases.
 import { place as placeSignature, type Signature } from "../annotations/signature";
-import { annotationAt, arrowStrokes, clampRect, simplifyStroke } from "../annotations/shapes";
+import { annotationAt, arrowStrokes, clampRect, simplifyStroke, dashedStrokes, doubleArrowStrokes, outlineStrokes, type OutlineShape } from "../annotations/shapes";
 import type { AnnotationStore } from "../annotations/store";
 import {
   draftOf,
@@ -57,7 +57,7 @@ export interface ViewerCallbacks {
 }
 
 export type MarkupTool = "highlight" | "underline" | "strikeout" | "squiggly";
-export type DrawTool = "pen" | "line" | "arrow" | "rectangle" | "ellipse";
+export type DrawTool = "pen" | "line" | "arrow" | "doubleArrow" | "dashed" | "rectangle" | "ellipse" | OutlineShape;
 export type Tool = "select" | MarkupTool | DrawTool | "note" | "text" | "sign" | "edit" | "redact";
 
 export interface ToolStyle {
@@ -68,7 +68,7 @@ export interface ToolStyle {
 }
 
 const MARKUP_TOOLS: readonly string[] = ["highlight", "underline", "strikeout", "squiggly"];
-const DRAW_TOOLS: readonly string[] = ["pen", "line", "arrow", "rectangle", "ellipse"];
+const DRAW_TOOLS: readonly string[] = ["pen", "line", "arrow", "doubleArrow", "dashed", "rectangle", "ellipse", "triangle", "diamond", "pentagon", "hexagon", "star"];
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** What the pointer is in the middle of doing with an annotation tool. */
@@ -2193,10 +2193,29 @@ export class Viewer {
         return { ...this.blankDraft("ink"), strokes: [points] };
       }
       case "line":
-      case "arrow": {
+      case "arrow":
+      case "doubleArrow":
+      case "dashed": {
         if (Math.hypot(x2 - x1, y2 - y1) < tiny) return null;
-        const strokes = g.tool === "arrow" ? arrowStrokes(x1, y1, x2, y2, this.style.width) : [[x1, y1, x2, y2]];
+        const width = this.style.width;
+        const strokes =
+          g.tool === "arrow"
+            ? arrowStrokes(x1, y1, x2, y2, width)
+            : g.tool === "doubleArrow"
+              ? doubleArrowStrokes(x1, y1, x2, y2, width)
+              : g.tool === "dashed"
+                ? dashedStrokes(x1, y1, x2, y2, width)
+                : [[x1, y1, x2, y2]];
         return { ...this.blankDraft("ink"), strokes };
+      }
+      case "triangle":
+      case "diamond":
+      case "pentagon":
+      case "hexagon":
+      case "star": {
+        const rect = { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+        if (rect.w < tiny || rect.h < tiny) return null;
+        return { ...this.blankDraft("ink"), strokes: outlineStrokes(g.tool, rect) };
       }
       case "rectangle":
       case "ellipse": {

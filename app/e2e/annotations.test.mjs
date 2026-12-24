@@ -74,15 +74,12 @@ const BLUE = [30, 91, 216];
 /** What the app believes is on a page (which mirrors the engine). */
 const annotations = (app, page) => app.runAsync(`return await window.__annotations.load(arguments[0]);`, page);
 const count = (app, page) => app.run(`return (window.__annotations.peek(arguments[0]) ?? []).length`, page);
-// Lines and shapes each sit behind one button with a small arrow for the others.
-const GROUP = { line: "lines", arrow: "lines", rectangle: "shapes", ellipse: "shapes" };
+// Lines and shapes each sit behind one button, which opens the list of its tools.
+const GROUP = { line: "lines", arrow: "lines", doubleArrow: "lines", dashed: "lines", rectangle: "shapes", ellipse: "shapes", triangle: "shapes", diamond: "shapes", pentagon: "shapes", hexagon: "shapes", star: "shapes" };
 const tool = async (app, name) => {
-  if (GROUP[name] && !(await app.run(`return !!document.querySelector('.tools-inline [data-tool="' + arguments[0] + '"]')`, name))) {
-    await app.click(`[data-group="${GROUP[name]}"]`);
-    await app.click(`[data-group-tool="${name}"]`);
-    return;
-  }
-  await app.click(`[data-tool="${name}"]`);
+  if (!GROUP[name]) return app.click(`[data-tool="${name}"]`);
+  if (!(await app.run(`return !!document.querySelector('[data-group-tool="' + arguments[0] + '"]')`, name))) await app.click(`[data-group="${GROUP[name]}"]`);
+  await app.click(`[data-group-tool="${name}"]`);
 };
 const shot = async (app, name) => writeFileSync(join(shots, `${name}.png`), await app.screenshot());
 
@@ -339,5 +336,49 @@ describe("opening the saved file again", () => {
     } finally {
       await app.quit();
     }
+  });
+});
+
+describe("the lists of lines and shapes", () => {
+  let app;
+  before(async () => {
+    app = await App.launch(exe, [join(root, "tests", "fixtures", "basic.pdf")]);
+    await app.waitFor(`return document.querySelectorAll('.page-tiles:not(.stale) canvas.tile').length > 0 && !!window.__annotations`, { what: "first tiles" });
+    await app.run(`window.__viewer.setFit('page')`);
+    await app.waitFor(`const p = document.querySelector('.page[data-page="0"]'); return !!p && !p.querySelector('.page-tiles.stale') && p.querySelectorAll('canvas.tile').length > 0`, { what: "page redrawn to fit" });
+  });
+  after(() => app?.quit());
+
+  it("opens from the one button, which then shows the tool that was picked", async () => {
+    await app.click(`[data-group="shapes"]`);
+    assert.equal(await app.run(`return document.querySelectorAll('.group-popover [data-group-tool]').length`), 7);
+    await shot(app, "shape-list");
+    await app.click(`[data-group-tool="star"]`);
+    assert.equal(await app.run(`return window.__viewer.getTool()`), "star");
+    assert.equal(await app.run(`return document.querySelector('[data-group="shapes"]').dataset.tool`), "star");
+    assert.equal(await app.run(`return !!document.querySelector('.group-popover')`), false, "the list closes");
+  });
+
+  it("draws a star as one closed outline inside the box dragged for it", async () => {
+    await app.drag(await pagePoint(app, 0, 300, 400), await pagePoint(app, 0, 400, 480));
+    await app.waitFor(`return (window.__annotations.peek(0) ?? []).length === 1`, { what: "star added" });
+    const [star] = await annotations(app, 0);
+    assert.equal(star.kind, "ink");
+    assert.equal(star.strokes.length, 1);
+    assert.equal(star.strokes[0].length, 22, "ten corners and back to the first");
+    assert.ok(Math.abs(star.bounds.w - 100) < 6 && Math.abs(star.bounds.h - 80) < 6, JSON.stringify(star.bounds));
+  });
+
+  it("draws a dashed line and a two-way arrow", async () => {
+    await tool(app, "dashed");
+    await app.drag(await pagePoint(app, 0, 100, 600), await pagePoint(app, 0, 300, 600));
+    await app.waitFor(`return (window.__annotations.peek(0) ?? []).length === 2`, { what: "dashed line added" });
+    await tool(app, "doubleArrow");
+    await app.drag(await pagePoint(app, 0, 100, 650), await pagePoint(app, 0, 300, 650));
+    await app.waitFor(`return (window.__annotations.peek(0) ?? []).length === 3`, { what: "arrow added" });
+    const list = await annotations(app, 0);
+    assert.ok(list[1].strokes.length > 5, "several dashes");
+    assert.equal(list[2].strokes.length, 3, "a shaft and two heads");
+    await shot(app, "more-shapes");
   });
 });

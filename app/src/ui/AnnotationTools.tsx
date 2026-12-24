@@ -3,6 +3,13 @@ import { COLORS, WIDTHS } from "../annotations/palette";
 import type { Tool, ToolStyle } from "../viewer/Viewer";
 import {
   IconArrow,
+  IconDashed,
+  IconDiamond,
+  IconDoubleArrow,
+  IconHexagon,
+  IconPentagon,
+  IconStar,
+  IconTriangle,
   IconCursor,
   IconEllipse,
   IconHighlight,
@@ -59,6 +66,8 @@ const GROUPS: { name: string; title: string; tools: ToolItem[] }[] = [
     tools: [
       { tool: "line", title: "Draw a line", icon: <IconLine /> },
       { tool: "arrow", title: "Draw an arrow", icon: <IconArrow /> },
+      { tool: "doubleArrow", title: "Draw a two-way arrow", icon: <IconDoubleArrow /> },
+      { tool: "dashed", title: "Draw a dashed line", icon: <IconDashed /> },
     ],
   },
   {
@@ -67,6 +76,11 @@ const GROUPS: { name: string; title: string; tools: ToolItem[] }[] = [
     tools: [
       { tool: "rectangle", title: "Draw a rectangle", icon: <IconRect /> },
       { tool: "ellipse", title: "Draw an ellipse", icon: <IconEllipse /> },
+      { tool: "triangle", title: "Draw a triangle", icon: <IconTriangle /> },
+      { tool: "diamond", title: "Draw a diamond", icon: <IconDiamond /> },
+      { tool: "pentagon", title: "Draw a pentagon", icon: <IconPentagon /> },
+      { tool: "hexagon", title: "Draw a hexagon", icon: <IconHexagon /> },
+      { tool: "star", title: "Draw a star", icon: <IconStar /> },
     ],
   },
 ];
@@ -92,11 +106,23 @@ function ToolGroup({ group, tool, onTool }: { group: (typeof GROUPS)[number]; to
   const shown = group.tools.find((t) => t.tool === (inGroup ? tool : last)) ?? group.tools[0]!;
   return (
     <div className={inGroup ? "tool-group active" : "tool-group"} ref={box}>
-      <button className={inGroup ? "tool active group-main" : "tool group-main"} data-tool={shown.tool} aria-pressed={inGroup} title={shown.title} onClick={() => onTool(shown.tool)}>
+      {/* One button: it takes up the tool picked last and opens the list of the others.
+          The small triangle in its corner says there is more inside. */}
+      <button
+        className={inGroup ? "tool active group-main" : "tool group-main"}
+        data-tool={shown.tool}
+        data-group={group.name}
+        aria-pressed={inGroup}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        title={`${group.title}: ${shown.title.toLowerCase()}. Click for the others`}
+        onClick={() => {
+          onTool(shown.tool);
+          setOpen((o) => !o);
+        }}
+      >
         {shown.icon}
-      </button>
-      <button className="tool group-arrow" data-group={group.name} title={`More ${group.title.toLowerCase()}`} aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen((o) => !o)}>
-        <IconCaret />
+        <span className="group-corner" aria-hidden="true" />
       </button>
       {open && (
         <div className="tools-popover group-popover" role="menu">
@@ -107,7 +133,7 @@ function ToolGroup({ group, tool, onTool }: { group: (typeof GROUPS)[number]; to
               className={tool === t.tool ? "menu-tool active" : "menu-tool"}
               data-group-tool={t.tool}
               onClick={() => {
-                onTool(t.tool);
+                if (tool !== t.tool) onTool(t.tool);
                 setLast(t.tool);
                 setOpen(false);
               }}

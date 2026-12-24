@@ -233,3 +233,39 @@ export const IconHome = () => (
     <path d="M4 11l8-7 8 7M6 10v9h4v-5h4v5h4v-9" />
   </Icon>
 );
+
+export const IconDoubleArrow = () => (
+  <Icon>
+    <path d="M5 19L19 5M12 5h7v7M5 12v7h7" />
+  </Icon>
+);
+export const IconDashed = () => (
+  <Icon>
+    <path d="M5 19l3-3M10.500 13.500l3-3M16 8l3-3" />
+  </Icon>
+);
+export const IconTriangle = () => (
+  <Icon>
+    <path d="M12 5l8 14H4z" />
+  </Icon>
+);
+export const IconDiamond = () => (
+  <Icon>
+    <path d="M12 4l8 8-8 8-8-8z" />
+  </Icon>
+);
+export const IconPentagon = () => (
+  <Icon>
+    <path d="M12 4l8.500 6.200-3.200 9.800H6.700L3.500 10.200z" />
+  </Icon>
+);
+export const IconHexagon = () => (
+  <Icon>
+    <path d="M7.500 4.500h9L21 12l-4.500 7.500h-9L3 12z" />
+  </Icon>
+);
+export const IconStar = () => (
+  <Icon>
+    <path d="M12 3.500l2.600 5.400 5.900.800-4.300 4.100 1.100 5.900L12 16.900l-5.300 2.800 1.100-5.900-4.300-4.100 5.900-.800z" />
+  </Icon>
+);

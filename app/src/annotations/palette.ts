@@ -28,6 +28,13 @@ export function groupOf(tool: Tool): StyleGroup | null {
     case "pen":
     case "line":
     case "arrow":
+    case "doubleArrow":
+    case "dashed":
+    case "triangle":
+    case "diamond":
+    case "pentagon":
+    case "hexagon":
+    case "star":
     case "rectangle":
     case "ellipse":
       return "draw";

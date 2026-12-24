@@ -62,6 +62,69 @@ export function arrowStrokes(x1: number, y1: number, x2: number, y2: number, wid
   ];
 }
 
+/** An arrow with a head at both ends. */
+export function doubleArrowStrokes(x1: number, y1: number, x2: number, y2: number, width: number): number[][] {
+  const forward = arrowStrokes(x1, y1, x2, y2, width);
+  const back = arrowStrokes(x2, y2, x1, y1, width);
+  return back[1] ? [...forward, back[1]] : forward;
+}
+
+/** A straight line broken into dashes that grow with the line's thickness. */
+export function dashedStrokes(x1: number, y1: number, x2: number, y2: number, width: number): number[][] {
+  const length = Math.hypot(x2 - x1, y2 - y1);
+  const dash = Math.max(6, width * 4);
+  const gap = Math.max(4, width * 3);
+  if (length <= dash) return [[x1, y1, x2, y2]];
+  const [ux, uy] = [(x2 - x1) / length, (y2 - y1) / length];
+  const strokes: number[][] = [];
+  for (let at = 0; at < length; at += dash + gap) {
+    const end = Math.min(length, at + dash);
+    strokes.push([x1 + ux * at, y1 + uy * at, x1 + ux * end, y1 + uy * end]);
+  }
+  return strokes;
+}
+
+/** The shapes that are drawn as one closed outline inside the box dragged out for them. */
+export type OutlineShape = "triangle" | "diamond" | "pentagon" | "hexagon" | "star";
+
+/** The corners of a shape, as fractions of its box (0 to 1 across and down). */
+function corners(shape: OutlineShape): [number, number][] {
+  const ring = (count: number, turn: number, radius: (i: number) => number): [number, number][] =>
+    Array.from({ length: count }, (_, i) => {
+      const angle = turn + (i * 2 * Math.PI) / count;
+      return [Math.cos(angle) * radius(i), Math.sin(angle) * radius(i)] as [number, number];
+    });
+  let points: [number, number][];
+  switch (shape) {
+    case "triangle":
+      return [[0.5, 0], [1, 1], [0, 1]];
+    case "diamond":
+      return [[0.5, 0], [1, 0.5], [0.5, 1], [0, 0.5]];
+    case "pentagon":
+      points = ring(5, -Math.PI / 2, () => 1);
+      break;
+    case "hexagon":
+      points = ring(6, 0, () => 1);
+      break;
+    case "star":
+      points = ring(10, -Math.PI / 2, (i) => (i % 2 === 0 ? 1 : 0.4));
+      break;
+  }
+  // Stretch the ring so it touches every side of the box.
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  return points.map(([x, y]) => [(x - minX) / (maxX - minX), (y - minY) / (maxY - minY)]);
+}
+
+/** The outline of a shape filling a box, as one closed stroke. */
+export function outlineStrokes(shape: OutlineShape, r: Rect): number[][] {
+  const points = corners(shape);
+  const stroke: number[] = [];
+  for (const [fx, fy] of [...points, points[0]!]) stroke.push(r.x + fx * r.w, r.y + fy * r.h);
+  return [stroke];
+}
+
 function inside(r: Rect, x: number, y: number, slack: number): boolean {
   return x >= r.x - slack && x <= r.x + r.w + slack && y >= r.y - slack && y <= r.y + r.h + slack;
 }

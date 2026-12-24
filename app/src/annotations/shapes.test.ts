@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Annotation } from "../backend";
-import { annotationAt, arrowStrokes, clampRect, hits, simplifyStroke } from "./shapes";
+import { annotationAt, arrowStrokes, clampRect, dashedStrokes, doubleArrowStrokes, hits, outlineStrokes, simplifyStroke } from "./shapes";
 
 const base: Annotation = {
   id: "a",
@@ -77,5 +77,38 @@ describe("hits", () => {
 describe("clampRect", () => {
   it("keeps a box on the page", () => {
     expect(clampRect({ x: -5, y: 790, w: 20, h: 20 }, 600, 800)).toEqual({ x: 0, y: 780, w: 20, h: 20 });
+  });
+});
+
+describe("more lines and shapes", () => {
+  it("puts a head on both ends of a two-way arrow", () => {
+    const strokes = doubleArrowStrokes(0, 0, 100, 0, 2);
+    expect(strokes).toHaveLength(3);
+    expect(strokes[1]!.slice(2, 4)).toEqual([100, 0]);
+    expect(strokes[2]!.slice(2, 4)).toEqual([0, 0]);
+  });
+
+  it("breaks a dashed line into pieces that start and end on the line", () => {
+    const strokes = dashedStrokes(0, 0, 100, 0, 2);
+    expect(strokes.length).toBeGreaterThan(3);
+    expect(strokes[0]!.slice(0, 2)).toEqual([0, 0]);
+    for (const s of strokes) {
+      expect(s[1]).toBeCloseTo(0);
+      expect(s[2]!).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it("draws each outline closed and touching every side of its box", () => {
+    const box = { x: 10, y: 20, w: 80, h: 40 };
+    for (const shape of ["triangle", "diamond", "pentagon", "hexagon", "star"] as const) {
+      const [stroke] = outlineStrokes(shape, box);
+      const xs = stroke!.filter((_, i) => i % 2 === 0);
+      const ys = stroke!.filter((_, i) => i % 2 === 1);
+      expect(Math.min(...xs)).toBeCloseTo(10);
+      expect(Math.max(...xs)).toBeCloseTo(90);
+      expect(Math.min(...ys)).toBeCloseTo(20);
+      expect(Math.max(...ys)).toBeCloseTo(60);
+      expect(stroke!.slice(0, 2)).toEqual(stroke!.slice(-2));
+    }
   });
 });
