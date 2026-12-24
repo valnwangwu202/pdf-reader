@@ -438,11 +438,7 @@ fn text_box(block: &[Piece]) -> TextBox {
             for line in lines {
                 join_runs(&mut runs, &line.runs);
             }
-            // Word sets type in half points. Rounding down keeps a line from growing
-            // wider than the room it had.
-            for run in &mut runs {
-                run.size = ((run.size * 2.0 + 0.05).floor() / 2.0).max(1.0);
-            }
+
             let body = if lines.len() >= 2 { lines[1..].iter().map(|p| p.x0).fold(f32::MAX, f32::min) } else { lines[0].x0 };
             let justified = lines.len() >= 3 && lines[..lines.len() - 1].iter().all(|p| right - p.x1 < 1.5);
             let (align, indent, first_line) = if centred {
@@ -457,9 +453,10 @@ fn text_box(block: &[Piece]) -> TextBox {
         })
         .collect();
 
-    // A little room to spare, so a font a hair wider in Word does not push a word down.
+    // A little room to spare, so a font a hair wider in Word does not push a word down;
+    // where lines wrap, less than the narrowest word needs, so none is pulled up either.
     let width = right - left;
-    let spare = if block.len() == 1 { width * 0.12 + size } else { width * 0.025 + 1.5 };
+    let spare = if block.len() == 1 { width * 0.12 + size } else { size * 0.5 };
     let (x, w) = if centred {
         (left - spare, width + spare * 2.0)
     } else if flush_right {
@@ -620,7 +617,7 @@ fn paragraph_xml(p: &Paragraph, flow: &Flow, out: &mut String) {
     }
     out.push_str("</w:pPr>");
     for run in &p.runs {
-        docx::run_xml(run, flow, true, out);
+        docx::run_xml_with(run, flow, false, true, out);
     }
     out.push_str("</w:p>");
 }
@@ -784,7 +781,7 @@ mod tests {
         assert!((b.h - 24.0).abs() < 0.01);
         // The first line's letters stand on 100: the line is 12 tall, with their feet 2.2 above its bottom.
         assert!((b.y - 90.2).abs() < 0.01, "{}", b.y);
-        assert!(b.w >= 170.0 && b.w < 180.0, "{}", b.w);
+        assert!(b.w >= 170.0 && b.w < 176.0, "{}", b.w);
     }
 
     #[test]
@@ -807,7 +804,10 @@ mod tests {
         lines.iter_mut().flatten().for_each(|g| g.font = "Courier".into());
         let boxes = boxes_of(&page(lines), &[]);
         assert_eq!(texts(&boxes), vec![vec!["uv run python -m app.cli create-user --email YOU".to_owned(), "--name Valentine --role admin and then some more".to_owned()]]);
-        assert_eq!(boxes[0].paragraphs[0].runs[0].size, 9.0);
+        let mut xml = String::new();
+        paragraph_xml(&boxes[0].paragraphs[0], &Flow { body_size: 10.0, body_font: "Arial".into(), ..Flow::default() }, &mut xml);
+        // 9.3 point type is set at 9 points, with the lost width given back between letters.
+        assert!(xml.contains(r#"<w:spacing w:val="4"/><w:sz w:val="18"/>"#), "{xml}");
     }
 
     #[test]

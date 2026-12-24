@@ -110,9 +110,17 @@ pub fn font_family(pdf_name: &str) -> String {
 }
 
 pub(super) fn run_xml(run: &Run, flow: &Flow, heading: bool, out: &mut String) {
+    run_xml_with(run, flow, heading, false, out)
+}
+
+/// Writes a run of text. With `fitted`, the text is made to take up the width it had:
+/// Word only sets type in half points, so the size is rounded down and the little that
+/// is lost is given back as space between the letters.
+pub(super) fn run_xml_with(run: &Run, flow: &Flow, heading: bool, fitted: bool, out: &mut String) {
     if run.text.is_empty() {
         return;
     }
+    let half = if fitted { (run.size * 2.0 + 0.05).floor().max(2.0) } else { (run.size * 2.0).round().max(2.0) } as i32;
     out.push_str("<w:r><w:rPr>");
     let family = font_family(&run.font);
     if family != font_family(&flow.body_font) {
@@ -136,8 +144,17 @@ pub(super) fn run_xml(run: &Run, flow: &Flow, heading: bool, out: &mut String) {
         let [r, g, b] = run.color;
         let _ = write!(out, r#"<w:color w:val="{r:02X}{g:02X}{b:02X}"/>"#);
     }
-    if heading || (run.size - flow.body_size).abs() >= 0.25 {
-        let half = (run.size * 2.0).round().max(2.0) as i32;
+    if fitted {
+        // A letter is about half as wide as the type is tall; in a typewriter font, six tenths.
+        let lower = run.font.to_ascii_lowercase();
+        let share = if ["courier", "mono", "consolas"].iter().any(|k| lower.contains(k)) { 0.6 } else { 0.45 };
+        let lost = (run.size - half as f32 / 2.0).max(0.0);
+        let twentieths = (lost * share * 20.0).round() as i32;
+        if twentieths > 0 {
+            let _ = write!(out, r#"<w:spacing w:val="{twentieths}"/>"#);
+        }
+    }
+    if heading || fitted || (run.size - flow.body_size).abs() >= 0.25 {
         let _ = write!(out, r#"<w:sz w:val="{half}"/><w:szCs w:val="{half}"/>"#);
     }
     out.push_str("</w:rPr>");
