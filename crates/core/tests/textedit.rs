@@ -397,3 +397,69 @@ fn a_centred_line_stays_centred_and_a_right_hand_line_keeps_its_right_edge() {
     assert!((middle(&find(&saved, "Annual Meeting")) - middle(&heading)).abs() < 1.0, "still centred in the saved file");
     e.close(again.id).unwrap();
 }
+
+#[test]
+fn words_typed_past_the_margin_wrap_onto_the_next_line() {
+    let e = engine();
+    let path = copy_of("aligned.pdf", "wrap");
+    let info = e.open(&path, None).unwrap();
+    let before = e.text_lines(info.id, 0).unwrap();
+    let find = |lines: &[TextLine], start: &str| lines.iter().find(|l| l.text.trim().starts_with(start)).unwrap_or_else(|| panic!("a line starting {start:?}")).clone();
+    let right = |l: &TextLine| l.rect.x + l.rect.w;
+    let body = |lines: &[TextLine]| {
+        let mut body: Vec<TextLine> = lines.iter().filter(|l| l.font.contains("Times")).cloned().collect();
+        body.sort_by(|a, b| a.baseline.total_cmp(&b.baseline));
+        body
+    };
+    let words = |lines: &[TextLine]| body(lines).iter().map(|l| l.text.trim().to_owned()).collect::<Vec<_>>().join(" ");
+    // The paragraph is set ragged, so its measure is the page between its margins.
+    let limit = info.pages[0].w - 72.0;
+    assert!(body(&before).iter().all(|l| right(l) <= limit));
+
+    // Six words added in the middle of the paragraph's second line.
+    let second = find(&before, "accounts for the year");
+    let longer = second.text.trim().replace("will be read", "will be read out loud by the honorary treasurer");
+    let result = e.edit_text(info.id, 0, edit(second.rect, &longer)).unwrap();
+    let after = body(&result.lines);
+    assert_eq!(after.len(), 4, "no line was added: the next one had room");
+    for line in &after {
+        assert!(right(line) <= limit + 1.0, "{:?} ends at {} past {limit}", line.text, right(line));
+    }
+    // Every word is still there, in order, and the line below now starts with the overflow.
+    assert_eq!(words(&result.lines), words(&before).replace("will be read", "will be read out loud by the honorary treasurer"));
+    let third = &after[2];
+    assert!(third.text.trim().ends_with("Please bring this notice with you."), "{:?}", third.text);
+    assert!(!third.text.trim().starts_with("served afterwards"), "{:?}", third.text);
+    assert!((third.rect.x - find(&before, "served afterwards").rect.x).abs() < 0.6);
+    // The lines kept their places.
+    for (old, new) in body(&before).iter().zip(&after) {
+        assert!((old.baseline - new.baseline).abs() < 0.3 && (old.rect.x - new.rect.x).abs() < 0.6);
+    }
+
+    // One Undo takes the whole thing back.
+    let undone = e.undo_text(info.id).unwrap().unwrap();
+    assert_eq!(words(&undone.lines), words(&before));
+    assert_eq!(body(&undone.lines).iter().map(|l| l.text.clone()).collect::<Vec<_>>(), body(&before).iter().map(|l| l.text.clone()).collect::<Vec<_>>());
+    // And one Redo makes it again.
+    let redone = e.redo_text(info.id).unwrap().unwrap();
+    assert_eq!(words(&redone.lines), words(&result.lines));
+    e.undo_text(info.id).unwrap();
+
+    // The paragraph's last line has nothing below it to run into, so a new line is made.
+    let last = find(&before, "Anyone who cannot come");
+    let longer = format!("{} Notes sent later than that cannot be read out at the meeting.", last.text.trim());
+    let result = e.edit_text(info.id, 0, edit(last.rect, &longer)).unwrap();
+    let after = body(&result.lines);
+    let below: Vec<&TextLine> = result.lines.iter().filter(|l| l.baseline > last.baseline + 5.0 && l.baseline < last.baseline + 25.0).collect();
+    assert_eq!(below.len(), 1, "one new line under the paragraph: {:?}", after.iter().map(|l| &l.text).collect::<Vec<_>>());
+    assert!((below[0].rect.x - last.rect.x).abs() < 1.0);
+    let kept = find(&result.lines, "Anyone who cannot come");
+    assert!(right(&kept) <= limit + 1.0);
+    assert_eq!(format!("{} {}", kept.text.trim(), below[0].text.trim()), longer);
+
+    e.save(info.id, None).unwrap();
+    e.close(info.id).unwrap();
+    let again = e.open(&path, None).unwrap();
+    assert!(e.page_text(again.id, 0).unwrap().text.contains("at the meeting."));
+    e.close(again.id).unwrap();
+}

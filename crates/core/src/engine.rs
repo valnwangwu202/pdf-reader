@@ -545,6 +545,8 @@ struct OpenDoc<'a> {
     loaded_fonts: Vec<(fontdb::ID, usize)>,
     /// Text edits that can be taken back, oldest first, and those taken back that can
     /// be made again. Their pages stay loaded, because the entries hold on to objects.
+    /// Set while one edit is being carried out in several steps.
+    joining: bool,
     text_undo: Vec<TextChange>,
     text_redo: Vec<TextChange>,
     /// For each page as it stands now, which page of the file on disk it is; None for
@@ -591,6 +593,9 @@ struct TextChange {
     /// The rest of the line, and how far it was moved to meet the new words.
     followers: Vec<usize>,
     shift: (f32, f32),
+    /// True when this change is a later step of the same edit as the change before it
+    /// (a long line carried over to the next); the steps are taken back together.
+    joined: bool,
 }
 
 /// What every text run and form on a page should carry in the way of letter and
@@ -1505,6 +1510,7 @@ impl<'a> Worker<'a> {
             password: password.map(str::to_owned),
             font_chars: None,
             loaded_fonts: Vec::new(),
+            joining: false,
             text_undo: Vec::new(),
             text_redo: Vec::new(),
             origin: (0..info.page_count).map(Some).collect(),
@@ -1737,7 +1743,151 @@ impl<'a> Worker<'a> {
         Ok(textedit::lines(&loaded.page.text_pieces(), &loaded.geometry).into_iter().map(|l| l.line).collect())
     }
 
+    /// Changes a line's words. When the new words run past the right-hand edge of the
+    /// line's paragraph, the overflow is carried to the start of the next line, and so
+    /// on down the paragraph, the way a word processor wraps.
     fn edit_text(&mut self, id: DocId, page: u32, edit: TextEdit) -> Result<TextEditResult> {
+        let plan = self.wrap_plan(id, page, &edit);
+        let mut result = self.edit_line(id, page, edit.clone())?;
+        let Some(plan) = plan else { return Ok(result) };
+        if let Some(doc) = self.docs.get_mut(&id) {
+            doc.joining = true;
+        }
+        let wrapped = self.wrap_from(id, page, &plan, &edit, &mut result);
+        if let Some(doc) = self.docs.get_mut(&id) {
+            doc.joining = false;
+        }
+        // A wrap that could not be finished leaves the line long, as typed.
+        let _ = wrapped;
+        Ok(result)
+    }
+
+    /// Works out, before a line is changed, where its paragraph ends on the right and
+    /// which lines follow it. None when the line is not plain left-set running text.
+    fn wrap_plan(&mut self, id: DocId, page: u32, edit: &TextEdit) -> Option<WrapPlan> {
+        let doc = self.docs.get_mut(&id)?;
+        doc.page(page).ok()?;
+        let loaded = doc.pages.front()?;
+        if loaded.geometry.turns() != 0 {
+            return None;
+        }
+        let pieces = loaded.page.text_pieces();
+        let lines = textedit::lines(&pieces, &loaded.geometry);
+        let close = |a: &Rect, b: &Rect| (a.x - b.x).abs() < 1.0 && (a.y - b.y).abs() < 1.0 && (a.w - b.w).abs() < 1.5 && (a.h - b.h).abs() < 1.5;
+        let at = lines.iter().position(|l| close(&l.line.rect, &edit.rect))?;
+        let target = &lines[at];
+        if !target.line.editable || !target.followers.is_empty() || textedit::setting(&lines, at, loaded.geometry.view_w) != textedit::Setting::Left {
+            return None;
+        }
+        let t = &target.line;
+        let alone = |l: &textedit::Line| lines.iter().filter(|o| (o.line.baseline - l.line.baseline).abs() < l.line.size * 0.5).count() == 1;
+        if !alone(target) {
+            return None;
+        }
+        let same_look = |l: &TextLine| l.font == t.font && (l.size - t.size).abs() < 0.3 && l.bold == t.bold && l.italic == t.italic;
+        // The lines of one paragraph stand one below the other at an even distance.
+        let mut below: Vec<&textedit::Line> = lines.iter().filter(|l| l.line.baseline > t.baseline + 1.0 && same_look(&l.line) && l.line.editable && alone(l)).collect();
+        below.sort_by(|a, b| a.line.baseline.total_cmp(&b.line.baseline));
+        let mut next = Vec::new();
+        let mut leading = t.size * 1.2;
+        let mut last = t.baseline;
+        let mut left = None;
+        for l in below {
+            let gap = l.line.baseline - last;
+            let even = next.is_empty() && gap < t.size * 1.7 || !next.is_empty() && (gap - leading).abs() < leading * 0.12;
+            // Later lines share a left edge; the first may be set in from it.
+            let lined_up = left.is_none_or(|x: f32| (l.line.rect.x - x).abs() < 1.5) && (left.is_some() || l.line.rect.x <= t.rect.x + 1.5);
+            if !even || !lined_up {
+                break;
+            }
+            if next.is_empty() {
+                leading = gap;
+            }
+            left = Some(l.line.rect.x);
+            last = l.line.baseline;
+            next.push((l.line.rect, l.line.text.clone(), l.line.baseline));
+        }
+        let left = left.unwrap_or(t.rect.x);
+        // The right-hand edge: as far as this paragraph's lines reach, or failing that
+        // the lines above it, or the page's own margin mirrored.
+        let column: Vec<&TextLine> = lines.iter().map(|l| &l.line).filter(|l| same_look(l) && (l.rect.x - left).abs() < 1.5 || close(&l.rect, &t.rect)).collect();
+        let reach = column.iter().map(|l| l.rect.x + l.rect.w).fold(0.0, f32::max);
+        let margin = lines.iter().map(|l| l.line.rect.x).fold(f32::MAX, f32::min).clamp(18.0, 144.0);
+        let limit = if column.len() >= 3 { reach } else { reach.max(loaded.geometry.view_w - margin) };
+        // Free room below the last line decides whether one more line can be added.
+        let bottom = last + leading;
+        let room = bottom < loaded.geometry.view_h - 18.0
+            && !lines.iter().any(|l| l.line.baseline > last + 1.0 && l.line.rect.y < bottom + 1.0 && l.line.rect.x < limit && l.line.rect.x + l.line.rect.w > left);
+        Some(WrapPlan { x: t.rect.x, baseline: t.baseline, limit, left, leading, next, room, font: t.font.clone(), size: edit.size.unwrap_or(t.size), color: edit.color.clone().unwrap_or_else(|| t.color.clone()), bold: edit.bold.unwrap_or(t.bold), italic: edit.italic.unwrap_or(t.italic) })
+    }
+
+    /// Carries what does not fit on the changed line down the paragraph.
+    fn wrap_from(&mut self, id: DocId, page: u32, plan: &WrapPlan, edit: &TextEdit, result: &mut TextEditResult) -> Result<()> {
+        let _ = edit;
+        let mut text;
+        let mut carried = String::new();
+        let mut step = 0;
+        // The line being worked on is known by where it stands, since words can repeat.
+        let mut place = (plan.x, plan.baseline);
+        let here = |lines: &[TextLine], place: (f32, f32)| lines.iter().find(|l| (l.rect.x - place.0).abs() < 1.5 && (l.baseline - place.1).abs() < 0.5).cloned();
+        loop {
+            // Shorten the line a word at a time until it ends inside the paragraph.
+            loop {
+                let Some(line) = here(&result.lines, place) else { return Ok(()) };
+                text = line.text.trim().to_owned();
+                let over = line.rect.x + line.rect.w - plan.limit;
+                if over <= 0.5 {
+                    break;
+                }
+                let words: Vec<&str> = text.split(' ').collect();
+                if words.len() < 2 {
+                    break;
+                }
+                // A first guess from the line's width, then one word at a time.
+                let keep = (((line.rect.w - over) / line.rect.w) * text.chars().count() as f32) as usize;
+                let mut count = 0;
+                let mut length = 0;
+                for word in &words {
+                    if length + word.chars().count() > keep && count > 0 {
+                        break;
+                    }
+                    length += word.chars().count() + 1;
+                    count += 1;
+                }
+                let count = count.clamp(1, words.len() - 1);
+                let moved = words[count..].join(" ");
+                carried = if carried.is_empty() { moved } else { format!("{moved} {carried}") };
+                let shorter = words[..count].join(" ");
+                let rect = line.rect;
+                *result = merge(self.edit_line(id, page, TextEdit { rect, text: shorter, font: None, size: None, color: None, bold: None, italic: None })?, result);
+            }
+            if carried.is_empty() {
+                return Ok(());
+            }
+            // What was taken off goes to the front of the next line, or onto a new one.
+            if let Some((rect, words, baseline)) = plan.next.get(step) {
+                place = (rect.x, *baseline);
+                text = format!("{carried} {}", words.trim());
+                carried = String::new();
+                *result = merge(self.edit_line(id, page, TextEdit { rect: *rect, text: text.clone(), font: None, size: None, color: None, bold: None, italic: None })?, result);
+                step += 1;
+            } else if plan.room && step == plan.next.len() {
+                let baseline = plan.next.last().map_or(plan.baseline, |(_, _, b)| *b) + plan.leading;
+                let new = NewText { x: plan.left, y: baseline, text: carried.clone(), font: plan.font.clone(), size: plan.size, color: plan.color.clone(), bold: plan.bold, italic: plan.italic };
+                *result = merge(self.add_text(id, page, new)?, result);
+                return Ok(());
+            } else {
+                // No room below: the words go back on the end of the line, which stays long.
+                if let Some(line) = here(&result.lines, place) {
+                    let rect = line.rect;
+                    *result = merge(self.edit_line(id, page, TextEdit { rect, text: format!("{text} {carried}"), font: None, size: None, color: None, bold: None, italic: None })?, result);
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    fn edit_line(&mut self, id: DocId, page: u32, edit: TextEdit) -> Result<TextEditResult> {
         let lib = self.lib;
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
         doc.page(page)?;
@@ -1861,7 +2011,7 @@ impl<'a> Worker<'a> {
             loaded.page.shift_objects(&followers, shift.0, shift.1);
         }
         loaded.page.generate_content();
-        let change = TextChange { page, old, new: new_object.and_then(|object| loaded.page.object_index(object).map(|index| (object, index))), followers, shift };
+        let change = TextChange { page, old, new: new_object.and_then(|object| loaded.page.object_index(object).map(|index| (object, index))), followers, shift, joined: doc.joining };
         let lines = textedit::lines(&loaded.page.text_pieces(), &loaded.geometry).into_iter().map(|l| l.line).collect();
         doc.remember_text_change(change);
         doc.text.retain(|(p, _)| *p != page);
@@ -1913,34 +2063,47 @@ impl<'a> Worker<'a> {
 
     fn undo_text(&mut self, id: DocId, redo: bool) -> Result<Option<TextUndone>> {
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
-        let Some(change) = (if redo { doc.text_redo.pop() } else { doc.text_undo.pop() }) else {
-            return Ok(None);
-        };
-        let page = change.page;
+        let mut done = None;
+        // An edit made in several steps goes back, or comes again, as one.
+        loop {
+            let Some(change) = (if redo { doc.text_redo.pop() } else { doc.text_undo.pop() }) else {
+                break;
+            };
+            let page = change.page;
+            doc.page(page)?;
+            let loaded = doc.pages.front().unwrap();
+            let old: Vec<usize> = change.old.iter().map(|(object, _)| *object).collect();
+            if redo {
+                loaded.page.detach_objects(&old);
+                if let Some((object, index)) = change.new {
+                    loaded.page.attach_object(object, index);
+                }
+                loaded.page.shift_objects(&change.followers, change.shift.0, change.shift.1);
+            } else {
+                if let Some((object, _)) = change.new {
+                    loaded.page.detach_objects(&[object]);
+                }
+                // Lowest place first, so each lands where it stood.
+                for (object, index) in &change.old {
+                    loaded.page.attach_object(*object, *index);
+                }
+                loaded.page.shift_objects(&change.followers, -change.shift.0, -change.shift.1);
+            }
+            loaded.page.generate_content();
+            let joined = change.joined;
+            if redo { doc.text_undo.push(change) } else { doc.text_redo.push(change) }
+            doc.text.retain(|(p, _)| *p != page);
+            doc.search_text.remove(&page);
+            done = Some(page);
+            let more = if redo { doc.text_redo.last().is_some_and(|next| next.joined) } else { joined };
+            if !more {
+                break;
+            }
+        }
+        let Some(page) = done else { return Ok(None) };
         doc.page(page)?;
         let loaded = doc.pages.front().unwrap();
-        let old: Vec<usize> = change.old.iter().map(|(object, _)| *object).collect();
-        if redo {
-            loaded.page.detach_objects(&old);
-            if let Some((object, index)) = change.new {
-                loaded.page.attach_object(object, index);
-            }
-            loaded.page.shift_objects(&change.followers, change.shift.0, change.shift.1);
-        } else {
-            if let Some((object, _)) = change.new {
-                loaded.page.detach_objects(&[object]);
-            }
-            // Lowest place first, so each lands where it stood.
-            for (object, index) in &change.old {
-                loaded.page.attach_object(*object, *index);
-            }
-            loaded.page.shift_objects(&change.followers, -change.shift.0, -change.shift.1);
-        }
-        loaded.page.generate_content();
         let lines = textedit::lines(&loaded.page.text_pieces(), &loaded.geometry).into_iter().map(|l| l.line).collect();
-        if redo { doc.text_undo.push(change) } else { doc.text_redo.push(change) }
-        doc.text.retain(|(p, _)| *p != page);
-        doc.search_text.remove(&page);
         Ok(Some(TextUndone { page, lines }))
     }
 
@@ -1972,7 +2135,7 @@ impl<'a> Worker<'a> {
         let (made, used) = set_in_installed_font(&doc.document, &mut doc.loaded_fonts, &loaded.page, &wanted, new.size, matrix, color, None)?;
         let substituted = (!used.eq_ignore_ascii_case(&new.font)).then_some(used);
         loaded.page.generate_content();
-        let change = TextChange { page, old: Vec::new(), new: loaded.page.object_index(made.object).map(|index| (made.object, index)), followers: Vec::new(), shift: (0.0, 0.0) };
+        let change = TextChange { page, old: Vec::new(), new: loaded.page.object_index(made.object).map(|index| (made.object, index)), followers: Vec::new(), shift: (0.0, 0.0), joined: doc.joining };
         let lines = textedit::lines(&loaded.page.text_pieces(), &loaded.geometry).into_iter().map(|l| l.line).collect();
         doc.remember_text_change(change);
         doc.text.retain(|(p, _)| *p != page);
@@ -2336,6 +2499,34 @@ impl<'a> Worker<'a> {
             rgba,
         })
     }
+}
+
+/// What a changed line needs to know to wrap: see `wrap_plan`.
+struct WrapPlan {
+    /// Where the changed line begins, and the line it stands on.
+    x: f32,
+    baseline: f32,
+    /// The right-hand edge lines may reach, in view space.
+    limit: f32,
+    /// Where the paragraph's lines begin.
+    left: f32,
+    /// The distance from one baseline to the next.
+    leading: f32,
+    /// The lines that follow in the paragraph: box, words and baseline.
+    next: Vec<(Rect, String, f32)>,
+    /// Whether there is room for one more line under the paragraph.
+    room: bool,
+    font: String,
+    size: f32,
+    color: String,
+    bold: bool,
+    italic: bool,
+}
+
+/// The newest state of the page, keeping word of a font that had to stand in earlier.
+fn merge(mut new: TextEditResult, old: &TextEditResult) -> TextEditResult {
+    new.substituted = new.substituted.or_else(|| old.substituted.clone());
+    new
 }
 
 /// Says in plain words why a document could not be written to `target`.

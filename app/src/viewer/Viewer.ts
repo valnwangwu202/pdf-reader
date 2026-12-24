@@ -1670,7 +1670,11 @@ export class Viewer {
       input.style.width = "0";
       // Never narrower than the words being changed, so none of them show from behind.
       const old = line ? line.rect.w * Layout.scale(this.zoom) + 4 : 0;
-      input.style.width = `${Math.max(input.scrollWidth + 14, old)}px`;
+      // And never past the page's edge: longer typing scrolls inside the box, and
+      // the words wrap onto the next line once Enter is pressed.
+      const scale = Layout.scale(this.zoom);
+      const room = (this.doc.pages[page]!.w - x) * scale - 6;
+      input.style.width = `${Math.max(40, Math.min(Math.max(input.scrollWidth + 14, old), room))}px`;
     };
     const look = () => {
       const family = state.font || line?.font || "sans-serif";
