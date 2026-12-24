@@ -46,7 +46,7 @@ pub fn take_pending_files(state: State<'_, AppState>) -> Vec<String> {
 
 /// Opens another window of the app, showing `path` if one is given.
 #[tauri::command]
-pub async fn new_window(app: tauri::AppHandle, path: Option<String>) -> Result<(), String> {
+pub async fn new_window(app: tauri::AppHandle, path: Option<String>, x: Option<f64>, y: Option<f64>) -> Result<(), String> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(2);
     let label = format!("window-{}", NEXT.fetch_add(1, Ordering::Relaxed));
@@ -71,6 +71,11 @@ pub async fn new_window(app: tauri::AppHandle, path: Option<String>) -> Result<(
     // first window gets the same setting from tauri.windows.conf.json.
     #[cfg(windows)]
     let window = window.zoom_hotkeys_enabled(true);
+    // A tab pulled out of a window opens where it was let go, kept on the screen.
+    let window = match (x, y) {
+        (Some(x), Some(y)) if x.is_finite() && y.is_finite() => window.position(x.max(0.0), y.max(0.0)),
+        _ => window,
+    };
     window
         .build()
         .map(|_| ())

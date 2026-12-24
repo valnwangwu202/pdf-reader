@@ -1738,13 +1738,22 @@ textarea.field {
 .tab {
   touch-action: none;
 }
+/* The tab being moved floats above the row under the pointer. */
 .tab.dragging {
   cursor: grabbing;
-  outline: 1.5px solid var(--accent);
-  outline-offset: -2px;
+  position: relative;
+  z-index: 20;
+  background: var(--surface);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  will-change: transform;
 }
 .tabbar.tearing .tab.dragging {
-  opacity: 0.45;
+  opacity: 0.92;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+.tabbar:has(.tab.dragging) {
+  overflow: visible;
 }
 .tile-picture img {
   display: block;

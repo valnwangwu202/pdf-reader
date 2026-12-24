@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -225,51 +225,110 @@ export function App() {
   const [dragKey, setDragKey] = useState<number | null>(null);
   /** Pulls a tab out into a window of its own, after its changes are settled. */
   const tearOff = useCallback(
-    async (key: number) => {
+    async (key: number, at?: { x: number; y: number }): Promise<boolean> => {
       const tab = tabsRef.current.find((t) => t.key === key);
-      if (!tab) return;
-      if (!(await settleTab(key))) return;
+      if (!tab) return false;
+      if (!(await settleTab(key))) return false;
       try {
-        await backend.newWindow(tab.path);
+        // The new window's row of tabs comes up under the pointer.
+        await backend.newWindow(tab.path, at ? { x: at.x - 140, y: at.y - 24 } : undefined);
         removeTab(key);
+        return true;
       } catch (e) {
         showNotice(`Could not open a new window: ${describeError(e)}`);
+        return false;
       }
     },
     [removeTab, settleTab, showNotice],
   );
+  /** Where the pointer holds the tab being dragged, so it can float under the cursor. */
+  const drag = useRef<{ key: number; grabX: number; grabY: number; x: number; y: number; away: boolean } | null>(null);
+  const tabbar = useRef<HTMLDivElement>(null);
+  /** Where each tab stood before the row was last drawn, to slide tabs to new places. */
+  const tabLefts = useRef(new Map<number, number>());
+  /** Sets the dragged tab under the pointer, whatever its place in the row. */
+  const floatTab = useCallback(() => {
+    const d = drag.current;
+    const bar = tabbar.current;
+    if (!d || !bar) return;
+    const el = bar.querySelector<HTMLElement>(`.tab[data-key="${d.key}"]`);
+    if (!el) return;
+    const rect = bar.getBoundingClientRect();
+    const dx = d.x - d.grabX - (rect.left + el.offsetLeft - bar.scrollLeft);
+    // Along the row it only slides sideways; pulled away, it follows the pointer.
+    const dy = d.away ? d.y - d.grabY - (rect.top + el.offsetTop) : 0;
+    el.style.transition = "none";
+    el.style.transform = `translate(${dx}px, ${dy}px)${d.away ? " scale(1.04)" : ""}`;
+  }, []);
+  // When the order changes, the other tabs slide to their new places and the dragged
+  // one stays under the pointer.
+  useLayoutEffect(() => {
+    const bar = tabbar.current;
+    if (!bar) return;
+    const before = tabLefts.current;
+    const now = new Map<number, number>();
+    for (const el of bar.querySelectorAll<HTMLElement>(".tab")) {
+      const key = Number(el.dataset.key);
+      now.set(key, el.offsetLeft);
+      const was = before.get(key);
+      if (key === drag.current?.key || was === undefined || was === el.offsetLeft) continue;
+      el.style.transition = "none";
+      el.style.transform = `translateX(${was - el.offsetLeft}px)`;
+      void el.offsetWidth; // start the slide from the old place
+      el.style.transition = "transform 160ms ease";
+      el.style.transform = "";
+    }
+    tabLefts.current = now;
+    floatTab();
+  }, [tabs, floatTab]);
+
   /** Press and hold a tab, then slide it along the row to move it, or away from the
    *  row to give it a window of its own. */
   const beginTabDrag = useCallback(
     (down: React.PointerEvent<HTMLDivElement>, key: number) => {
       if (down.button !== 0) return;
-      const bar = down.currentTarget.parentElement!;
+      const tabEl = down.currentTarget;
+      const bar = tabEl.parentElement!;
       const startX = down.clientX;
       const startY = down.clientY;
+      const grab = tabEl.getBoundingClientRect();
       let dragging = false;
       let away = false;
+      let screen = { x: 0, y: 0 };
       const onMove = (event: PointerEvent) => {
         if (!dragging && Math.hypot(event.clientX - startX, event.clientY - startY) < 6) return;
         if (!dragging) {
           dragging = true;
+          drag.current = { key, grabX: startX - grab.left, grabY: startY - grab.top, x: startX, y: startY, away: false };
           setDragKey(key);
           setActiveKey(key);
         }
         const rect = bar.getBoundingClientRect();
         away = event.clientY > rect.bottom + 40 || event.clientY < rect.top - 20 || event.clientX < -20 || event.clientX > window.innerWidth + 20;
         bar.classList.toggle("tearing", away);
+        screen = { x: event.screenX, y: event.screenY };
+        const d = drag.current!;
+        d.x = event.clientX;
+        d.y = event.clientY;
+        d.away = away;
+        floatTab();
         if (away) return;
-        // The tab takes the place of whichever tab the pointer is over.
-        const others = [...bar.querySelectorAll<HTMLElement>(".tab")];
-        const over = others.findIndex((el) => {
-          const r = el.getBoundingClientRect();
-          return event.clientX >= r.left && event.clientX < r.right;
-        });
+        // The tab changes places with a neighbour once its middle has passed the
+        // neighbour's middle. Places are read from the row itself, not from the
+        // tabs in mid-slide.
         const list = tabsRef.current;
         const from = list.findIndex((t) => t.key === key);
-        if (over < 0 || from < 0 || over === from) return;
+        if (from < 0) return;
+        const els = [...bar.querySelectorAll<HTMLElement>(".tab")];
+        const me = els[from];
+        if (!me) return;
+        const centre = event.clientX - d.grabX - rect.left + bar.scrollLeft + me.offsetWidth / 2;
+        let to = from;
+        while (to + 1 < els.length && centre >= els[to + 1]!.offsetLeft + els[to + 1]!.offsetWidth / 2) to++;
+        if (to === from) while (to > 0 && centre <= els[to - 1]!.offsetLeft + els[to - 1]!.offsetWidth / 2) to--;
+        if (to === from) return;
         const next = [...list];
-        next.splice(over, 0, next.splice(from, 1)[0]!);
+        next.splice(to, 0, next.splice(from, 1)[0]!);
         tabsRef.current = next;
         setTabs(next);
       };
@@ -278,14 +337,33 @@ export function App() {
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
         bar.classList.remove("tearing");
+        drag.current = null;
         setDragKey(null);
-        if (dragging && away) void tearOff(key);
+        const el = bar.querySelector<HTMLElement>(`.tab[data-key="${key}"]`);
+        if (dragging && away) {
+          // The tab lifts off where it was let go, and its window opens under the pointer.
+          if (el) {
+            el.style.transition = "opacity 140ms ease, transform 140ms ease";
+            el.style.opacity = "0";
+          }
+          void tearOff(key, screen).then((left) => {
+            if (!left && el) {
+              el.style.transition = "transform 160ms ease, opacity 160ms ease";
+              el.style.transform = "";
+              el.style.opacity = "";
+            }
+          });
+        } else if (el) {
+          // Settle into its place in the row.
+          el.style.transition = "transform 160ms ease";
+          el.style.transform = "";
+        }
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     },
-    [tearOff],
+    [tearOff, floatTab],
   );
 
   const active = tabs.find((t) => t.key === activeKey) ?? null;
@@ -325,7 +403,7 @@ export function App() {
 
   return (
     <div className="app" onContextMenu={(e) => e.preventDefault()}>
-      <div className="tabbar" role="tablist">
+      <div className="tabbar" role="tablist" ref={tabbar}>
         <button className={activeKey === null ? "tab-new home-button active" : "tab-new home-button"} onClick={() => setActiveKey(null)} title="Home: recent and suggested files">
           <IconHome />
         </button>
