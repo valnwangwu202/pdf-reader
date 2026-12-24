@@ -1,0 +1,903 @@
+// The scrolling page view. Written against the DOM directly rather than as React
+// components because it redraws on every scroll frame and manages its own canvases.
+import { newTicket, type Backend, type DocInfo, type LinkInfo, type Rect, type SearchHit } from "../backend";
+import { clampZoom, Layout, nextZoomStep, type FitMode, type PageBox } from "../lib/layout";
+import { Lru } from "../lib/lru";
+import {
+  caretAt,
+  isOverText,
+  lineAt,
+  plainText,
+  prepareText,
+  rangeRects,
+  wordAt,
+  type TextPage,
+} from "../lib/textgeom";
+import { tileKey, tilesFor, type TileSpec } from "../lib/tiles";
+import type { PreviewCache } from "./previews";
+
+export interface ViewState {
+  /** Zero-based page the reader is on. */
+  page: number;
+  zoom: number;
+  fit: FitMode;
+}
+
+export interface ViewerCallbacks {
+  onViewChange(state: ViewState): void;
+  onSelectionChange(hasSelection: boolean): void;
+  onOpenUrl(url: string): void;
+}
+
+export interface ViewerOptions {
+  zoom?: number;
+  fit?: FitMode;
+  page?: number;
+  /** Offset from the top of `page`, in points. */
+  offset?: number;
+}
+
+/** A position in the document's text: a page and a caret index within it. */
+interface TextPoint {
+  page: number;
+  index: number;
+}
+
+interface Tile {
+  spec: TileSpec;
+  canvas: HTMLCanvasElement;
+  loaded: boolean;
+  ticket: number | null;
+}
+
+interface TileLayer {
+  el: HTMLDivElement;
+  /** Device pixels per point this layer was drawn at. */
+  scale: number;
+  /** CSS width of the page when the layer was created, to scale it while stale. */
+  cssWidth: number;
+  pageW: number;
+  pageH: number;
+  tiles: Map<string, Tile>;
+}
+
+interface PageView {
+  index: number;
+  el: HTMLDivElement;
+  preview: HTMLCanvasElement;
+  layer: TileLayer | null;
+  stale: TileLayer | null;
+  overlay: HTMLDivElement;
+  links: HTMLDivElement;
+  linksLoaded: boolean;
+}
+
+/** How many tile renders may be waiting on the engine at once. */
+const MAX_IN_FLIGHT = 3;
+/** Pages kept mounted beyond the visible ones, on each side. */
+const MOUNT_MARGIN = 1;
+/** Pause after the last zoom step before re-rendering, so a pinch does not render every step. */
+const ZOOM_SETTLE_MS = 90;
+
+export class Viewer {
+  readonly root: HTMLDivElement;
+  private readonly content: HTMLDivElement;
+  private readonly layout: Layout;
+  private readonly pages = new Map<number, PageView>();
+  private readonly text = new Lru<number, Promise<TextPage>>(40);
+  private readonly textReady = new Map<number, TextPage>();
+  private readonly linkCache = new Lru<number, Promise<LinkInfo[]>>(60);
+
+  private zoom: number;
+  private fit: FitMode;
+  private lastReported: ViewState | null = null;
+  private frame = 0;
+  private settleTimer = 0;
+  private holdTilesUntil = 0;
+  private inFlight = 0;
+  private suspended = false;
+  private destroyed = false;
+  private readonly resizeObserver: ResizeObserver;
+  private dprQuery: MediaQueryList | null = null;
+
+  private selection: { anchor: TextPoint; focus: TextPoint } | null = null;
+  private dragging: null | { mode: "char" | "word" | "line"; origin: [TextPoint, TextPoint] } = null;
+  private lastPointer: { x: number; y: number } | null = null;
+  private autoScrollTimer = 0;
+
+  private hits = new Map<number, SearchHit[]>();
+  private currentHit: SearchHit | null = null;
+
+  constructor(
+    host: HTMLElement,
+    private readonly doc: DocInfo,
+    private readonly backend: Backend,
+    private readonly previews: PreviewCache,
+    private readonly callbacks: ViewerCallbacks,
+    private readonly options: ViewerOptions = {},
+  ) {
+    this.layout = new Layout(doc.pages);
+    this.zoom = clampZoom(options.zoom ?? 1);
+    this.fit = options.fit ?? "width";
+
+    this.root = document.createElement("div");
+    this.root.className = "viewer";
+    this.root.tabIndex = 0;
+    this.content = document.createElement("div");
+    this.content.className = "viewer-content";
+    this.root.appendChild(this.content);
+    host.appendChild(this.root);
+
+    this.root.addEventListener("scroll", this.onScroll, { passive: true });
+    this.root.addEventListener("wheel", this.onWheel, { passive: false });
+    this.root.addEventListener("pointerdown", this.onPointerDown);
+    this.root.addEventListener("pointermove", this.onPointerMove);
+    this.root.addEventListener("pointerup", this.onPointerUp);
+    this.root.addEventListener("pointercancel", this.onPointerUp);
+
+    this.resizeObserver = new ResizeObserver(() => this.onResize());
+    this.resizeObserver.observe(this.root);
+    this.watchPixelRatio();
+
+    this.applyFit();
+    this.relayout();
+    if (options.page !== undefined) {
+      this.goToPage(options.page, options.offset ?? 0);
+    }
+  }
+
+  // ---- public API ---------------------------------------------------------------
+
+  destroy(): void {
+    this.destroyed = true;
+    cancelAnimationFrame(this.frame);
+    clearTimeout(this.settleTimer);
+    clearInterval(this.autoScrollTimer);
+    this.resizeObserver.disconnect();
+    this.dprQuery?.removeEventListener("change", this.onPixelRatioChange);
+    for (const index of [...this.pages.keys()]) this.unmountPage(index);
+    this.root.remove();
+  }
+
+  /** Frees canvases while the tab is hidden. */
+  suspend(): void {
+    this.suspended = true;
+    for (const index of [...this.pages.keys()]) this.unmountPage(index);
+  }
+
+  resume(): void {
+    this.suspended = false;
+    this.onResize();
+  }
+
+  focus(): void {
+    this.root.focus({ preventScroll: true });
+  }
+
+  getState(): ViewState {
+    return { page: this.currentPage(), zoom: this.zoom, fit: this.fit };
+  }
+
+  /** Where the top of the viewport is, for restoring later. */
+  getPosition(): { page: number; offset: number } {
+    const page = this.layout.pageAt(this.root.scrollTop, this.zoom);
+    const box = this.box(page);
+    return { page, offset: Math.max(0, (this.root.scrollTop - box.top) / Layout.scale(this.zoom)) };
+  }
+
+  setZoom(zoom: number, anchor?: { clientX: number; clientY: number }): void {
+    this.fit = "custom";
+    this.changeZoom(clampZoom(zoom), anchor);
+  }
+
+  zoomStep(direction: 1 | -1): void {
+    this.setZoom(nextZoomStep(this.zoom, direction));
+  }
+
+  setFit(fit: FitMode): void {
+    this.fit = fit;
+    if (fit === "custom") {
+      this.report();
+      return;
+    }
+    const page = this.currentPage();
+    const before = this.zoom;
+    this.applyFit();
+    if (before !== this.zoom) {
+      this.relayout();
+      this.markZoomChanged();
+    }
+    if (fit === "page") this.goToPage(page);
+    this.report();
+  }
+
+  goToPage(page: number, offsetPt = 0): void {
+    const index = Math.min(Math.max(0, page), this.layout.pageCount - 1);
+    const box = this.box(index);
+    // Show a sliver of the gap above the page so its top edge is visible.
+    const top = box.top + offsetPt * Layout.scale(this.zoom) - (offsetPt > 0 ? 24 : 6);
+    this.root.scrollTop = Math.max(0, top);
+    this.schedule();
+  }
+
+  /** Scrolls the least distance needed to bring a rectangle (in points) into view. */
+  revealRect(page: number, rect: Rect): void {
+    const box = this.box(page);
+    const s = Layout.scale(this.zoom);
+    const top = box.top + rect.y * s;
+    const bottom = top + rect.h * s;
+    const left = box.left + rect.x * s;
+    const right = left + rect.w * s;
+    const view = this.root;
+    const margin = Math.min(120, view.clientHeight / 4);
+    if (top < view.scrollTop + margin || bottom > view.scrollTop + view.clientHeight - margin) {
+      view.scrollTop = Math.max(0, (top + bottom) / 2 - view.clientHeight / 2);
+    }
+    if (left < view.scrollLeft || right > view.scrollLeft + view.clientWidth) {
+      view.scrollLeft = Math.max(0, left - 40);
+    }
+    this.schedule();
+  }
+
+  setSearchHits(hits: Map<number, SearchHit[]>, current: SearchHit | null): void {
+    this.hits = hits;
+    this.currentHit = current;
+    for (const view of this.pages.values()) this.drawOverlay(view);
+  }
+
+  hasSelection(): boolean {
+    return this.selection !== null && !samePoint(this.selection.anchor, this.selection.focus);
+  }
+
+  clearSelection(): void {
+    if (!this.selection) return;
+    this.selection = null;
+    this.selectionChanged();
+  }
+
+  selectAll(): void {
+    this.selection = {
+      anchor: { page: 0, index: 0 },
+      focus: { page: this.layout.pageCount - 1, index: Number.MAX_SAFE_INTEGER },
+    };
+    this.selectionChanged();
+  }
+
+  /** The selected text, reading pages from the engine as needed. */
+  async selectedText(): Promise<string> {
+    if (!this.hasSelection() || !this.selection) return "";
+    const [start, end] = ordered(this.selection.anchor, this.selection.focus);
+    const parts: string[] = [];
+    for (let page = start.page; page <= end.page; page++) {
+      const text = await this.loadText(page);
+      const from = page === start.page ? start.index : 0;
+      const to = page === end.page ? end.index : text.chars.length;
+      parts.push(plainText(text, from, to));
+    }
+    return parts.join("\n");
+  }
+
+  // ---- layout and scrolling -----------------------------------------------------
+
+  private viewportWidth(): number {
+    return this.root.clientWidth;
+  }
+
+  private box(index: number): PageBox {
+    return this.layout.pageBox(index, this.zoom, this.viewportWidth());
+  }
+
+  private currentPage(): number {
+    return this.layout.currentPage(this.root.scrollTop, this.root.clientHeight, this.zoom, this.viewportWidth());
+  }
+
+  private applyFit(): void {
+    const width = this.viewportWidth();
+    const height = this.root.clientHeight;
+    if (width === 0 || height === 0) return;
+    if (this.fit === "width") {
+      this.zoom = this.layout.fitWidthZoom(width);
+    } else if (this.fit === "page") {
+      this.zoom = this.layout.fitPageZoom(this.currentPageSafe(), width, height);
+    }
+  }
+
+  private currentPageSafe(): number {
+    return this.content.style.height ? this.currentPage() : (this.options.page ?? 0);
+  }
+
+  private relayout(): void {
+    const width = this.layout.contentWidth(this.zoom, this.viewportWidth());
+    this.content.style.width = `${width}px`;
+    this.content.style.height = `${this.layout.contentHeight(this.zoom)}px`;
+    for (const view of this.pages.values()) this.placePage(view);
+    this.schedule();
+  }
+
+  private changeZoom(zoom: number, anchor?: { clientX: number; clientY: number }): void {
+    if (zoom === this.zoom) {
+      this.report();
+      return;
+    }
+    const rect = this.root.getBoundingClientRect();
+    const ax = anchor ? anchor.clientX - rect.left : this.root.clientWidth / 2;
+    const ay = anchor ? anchor.clientY - rect.top : this.root.clientHeight / 2;
+
+    // Remember which point of which page sits under the anchor...
+    const page = this.layout.pageAt(this.root.scrollTop + ay, this.zoom);
+    const before = this.box(page);
+    const fx = (this.root.scrollLeft + ax - before.left) / before.width;
+    const fy = (this.root.scrollTop + ay - before.top) / before.height;
+
+    this.zoom = zoom;
+    this.relayout();
+
+    // ...and put the same point back under it.
+    const after = this.box(page);
+    this.root.scrollLeft = Math.max(0, after.left + fx * after.width - ax);
+    this.root.scrollTop = Math.max(0, after.top + fy * after.height - ay);
+    this.markZoomChanged();
+    this.report();
+  }
+
+  private markZoomChanged(): void {
+    this.holdTilesUntil = performance.now() + ZOOM_SETTLE_MS;
+    clearTimeout(this.settleTimer);
+    this.settleTimer = window.setTimeout(() => this.schedule(), ZOOM_SETTLE_MS + 5);
+  }
+
+  private onResize(): void {
+    if (this.destroyed || this.suspended) return;
+    if (this.root.clientWidth === 0 || this.root.clientHeight === 0) return;
+    const position = this.getPosition();
+    const before = this.zoom;
+    this.applyFit();
+    this.relayout();
+    if (before !== this.zoom) {
+      this.markZoomChanged();
+      this.goToRaw(position.page, position.offset);
+    }
+    this.report();
+  }
+
+  private goToRaw(page: number, offsetPt: number): void {
+    const box = this.box(page);
+    this.root.scrollTop = Math.max(0, box.top + offsetPt * Layout.scale(this.zoom));
+  }
+
+  private watchPixelRatio(): void {
+    this.dprQuery?.removeEventListener("change", this.onPixelRatioChange);
+    this.dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    this.dprQuery.addEventListener("change", this.onPixelRatioChange);
+  }
+
+  private readonly onPixelRatioChange = (): void => {
+    this.watchPixelRatio();
+    this.relayout();
+  };
+
+  private readonly onScroll = (): void => {
+    this.schedule();
+  };
+
+  private readonly onWheel = (event: WheelEvent): void => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    const delta = Math.max(-200, Math.min(200, event.deltaY));
+    this.setZoom(this.zoom * Math.exp(-delta * 0.002), event);
+  };
+
+  private schedule(): void {
+    if (this.frame || this.destroyed) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      this.update();
+    });
+  }
+
+  private report(): void {
+    const state = this.getState();
+    const last = this.lastReported;
+    if (last && last.page === state.page && last.zoom === state.zoom && last.fit === state.fit) return;
+    this.lastReported = state;
+    this.callbacks.onViewChange(state);
+  }
+
+  // ---- mounting pages -----------------------------------------------------------
+
+  private update(): void {
+    if (this.destroyed || this.suspended) return;
+    const height = this.root.clientHeight;
+    if (height === 0 || this.root.clientWidth === 0) return;
+
+    const [first, last] = this.layout.visibleRange(this.root.scrollTop, height, this.zoom);
+    const from = Math.max(0, first - MOUNT_MARGIN);
+    const to = Math.min(this.layout.pageCount - 1, last + MOUNT_MARGIN);
+
+    for (const index of [...this.pages.keys()]) {
+      if (index < from || index > to) this.unmountPage(index);
+    }
+    for (let index = from; index <= to; index++) {
+      if (!this.pages.has(index)) this.mountPage(index);
+    }
+    this.pumpTiles();
+    this.report();
+  }
+
+  private mountPage(index: number): void {
+    const el = document.createElement("div");
+    el.className = "page";
+    el.dataset.page = String(index);
+
+    const preview = document.createElement("canvas");
+    preview.className = "page-preview";
+    const overlay = document.createElement("div");
+    overlay.className = "page-overlay";
+    const links = document.createElement("div");
+    links.className = "page-links";
+    el.append(preview, overlay, links);
+
+    const view: PageView = { index, el, preview, layer: null, stale: null, overlay, links, linksLoaded: false };
+    this.pages.set(index, view);
+    this.placePage(view);
+    this.content.appendChild(el);
+
+    void this.previews.get(index, false).then((image) => {
+      if (this.pages.get(index) !== view) return;
+      preview.width = image.width;
+      preview.height = image.height;
+      preview.getContext("2d")!.drawImage(image, 0, 0);
+      preview.classList.add("ready");
+    });
+    void this.loadText(index).then(() => {
+      if (this.pages.get(index) === view) this.drawOverlay(view);
+    });
+    void this.loadLinks(index).then((links) => {
+      if (this.pages.get(index) === view) this.drawLinks(view, links);
+    });
+    this.drawOverlay(view);
+  }
+
+  private unmountPage(index: number): void {
+    const view = this.pages.get(index);
+    if (!view) return;
+    this.dropLayer(view.layer);
+    this.dropLayer(view.stale);
+    view.preview.width = 0;
+    view.el.remove();
+    this.pages.delete(index);
+  }
+
+  private placePage(view: PageView): void {
+    const box = this.box(view.index);
+    const style = view.el.style;
+    style.left = `${box.left}px`;
+    style.top = `${box.top}px`;
+    style.width = `${box.width}px`;
+    style.height = `${box.height}px`;
+
+    const scale = this.deviceScale();
+    if (view.layer && view.layer.scale !== scale) {
+      // Keep what is already drawn, stretched, until sharp tiles replace it.
+      const hasPixels = [...view.layer.tiles.values()].some((t) => t.loaded);
+      if (hasPixels && !view.stale) {
+        this.cancelPending(view.layer);
+        view.stale = view.layer;
+        view.stale.el.classList.add("stale");
+      } else {
+        this.dropLayer(view.layer);
+      }
+      view.layer = null;
+    }
+    if (view.stale) {
+      view.stale.el.style.transform = `scale(${box.width / view.stale.cssWidth})`;
+    }
+    this.drawOverlay(view);
+    if (view.linksLoaded) {
+      void this.loadLinks(view.index).then((links) => {
+        if (this.pages.get(view.index) === view) this.drawLinks(view, links);
+      });
+    }
+  }
+
+  // ---- tiles --------------------------------------------------------------------
+
+  /** Device pixels per point at the current zoom. */
+  private deviceScale(): number {
+    return Layout.scale(this.zoom) * window.devicePixelRatio;
+  }
+
+  private ensureLayer(view: PageView): TileLayer {
+    if (view.layer) return view.layer;
+    const size = this.doc.pages[view.index]!;
+    const scale = this.deviceScale();
+    const el = document.createElement("div");
+    el.className = "page-tiles";
+    view.el.insertBefore(el, view.overlay);
+    view.layer = {
+      el,
+      scale,
+      cssWidth: this.box(view.index).width,
+      pageW: Math.max(1, Math.round(size.w * scale)),
+      pageH: Math.max(1, Math.round(size.h * scale)),
+      tiles: new Map(),
+    };
+    return view.layer;
+  }
+
+  private dropLayer(layer: TileLayer | null): void {
+    if (!layer) return;
+    this.cancelPending(layer);
+    for (const tile of layer.tiles.values()) tile.canvas.width = 0;
+    layer.tiles.clear();
+    layer.el.remove();
+  }
+
+  private cancelPending(layer: TileLayer): void {
+    const tickets: number[] = [];
+    for (const [key, tile] of layer.tiles) {
+      if (!tile.loaded) {
+        if (tile.ticket !== null) tickets.push(tile.ticket);
+        tile.canvas.remove();
+        layer.tiles.delete(key);
+      }
+    }
+    this.backend.cancel(tickets);
+  }
+
+  /** Works out which tiles are wanted and starts as many renders as allowed. */
+  private pumpTiles(): void {
+    if (performance.now() < this.holdTilesUntil) return;
+    const dpr = window.devicePixelRatio;
+    const viewTop = this.root.scrollTop;
+    const viewLeft = this.root.scrollLeft;
+    const viewH = this.root.clientHeight;
+    const viewW = this.root.clientWidth;
+    // Draw a little beyond the viewport so short scrolls reveal finished pixels.
+    const marginY = Math.min(600, viewH / 2);
+
+    const wanted: { view: PageView; layer: TileLayer; spec: TileSpec; distance: number }[] = [];
+    const centre = viewTop + viewH / 2;
+
+    for (const view of this.pages.values()) {
+      const box = this.box(view.index);
+      const visible = {
+        left: (viewLeft - box.left) * dpr,
+        right: (viewLeft + viewW - box.left) * dpr,
+        top: (viewTop - marginY - box.top) * dpr,
+        bottom: (viewTop + viewH + marginY - box.top) * dpr,
+      };
+      const size = this.doc.pages[view.index]!;
+      const scale = this.deviceScale();
+      const pageW = Math.max(1, Math.round(size.w * scale));
+      const pageH = Math.max(1, Math.round(size.h * scale));
+      const specs = tilesFor(pageW, pageH, visible);
+      if (specs.length === 0) continue;
+
+      const layer = this.ensureLayer(view);
+      const keep = new Set(specs.map(tileKey));
+
+      // Forget tiles that are far out of view on very tall or zoomed pages.
+      const tickets: number[] = [];
+      for (const [key, tile] of layer.tiles) {
+        if (keep.has(key)) continue;
+        const far =
+          tile.spec.y + tile.spec.h < visible.top - 2 * viewH * dpr ||
+          tile.spec.y > visible.bottom + 2 * viewH * dpr ||
+          tile.spec.x + tile.spec.w < visible.left - 2 * viewW * dpr ||
+          tile.spec.x > visible.right + 2 * viewW * dpr;
+        if (!tile.loaded || far) {
+          if (tile.ticket !== null) tickets.push(tile.ticket);
+          tile.canvas.width = 0;
+          tile.canvas.remove();
+          layer.tiles.delete(key);
+        }
+      }
+      this.backend.cancel(tickets);
+
+      for (const spec of specs) {
+        if (layer.tiles.has(tileKey(spec))) continue;
+        const tileCentre = box.top + (spec.y + spec.h / 2) / dpr;
+        wanted.push({ view, layer, spec, distance: Math.abs(tileCentre - centre) });
+      }
+      this.retireStale(view);
+    }
+
+    wanted.sort((a, b) => a.distance - b.distance);
+    for (const item of wanted) {
+      if (this.inFlight >= MAX_IN_FLIGHT) break;
+      this.startTile(item.view, item.layer, item.spec);
+    }
+  }
+
+  private startTile(view: PageView, layer: TileLayer, spec: TileSpec): void {
+    const dpr = window.devicePixelRatio;
+    const canvas = document.createElement("canvas");
+    canvas.className = "tile";
+    canvas.width = spec.w;
+    canvas.height = spec.h;
+    canvas.style.left = `${spec.x / dpr}px`;
+    canvas.style.top = `${spec.y / dpr}px`;
+    canvas.style.width = `${spec.w / dpr}px`;
+    canvas.style.height = `${spec.h / dpr}px`;
+
+    const ticket = newTicket();
+    const tile: Tile = { spec, canvas, loaded: false, ticket };
+    const key = tileKey(spec);
+    layer.tiles.set(key, tile);
+    this.inFlight++;
+
+    this.backend
+      .renderTile({ doc: this.doc.id, page: view.index, scale: layer.scale, x: spec.x, y: spec.y, w: spec.w, h: spec.h }, false, ticket)
+      .then((buffer) => {
+        if (layer.tiles.get(key) !== tile) return; // no longer wanted
+        const pixels = new Uint8ClampedArray(buffer);
+        if (pixels.length !== spec.w * spec.h * 4) return;
+        canvas.getContext("2d")!.putImageData(new ImageData(pixels, spec.w, spec.h), 0, 0);
+        tile.loaded = true;
+        tile.ticket = null;
+        layer.el.appendChild(canvas);
+        this.retireStale(view);
+      })
+      .catch(() => {
+        if (layer.tiles.get(key) === tile) layer.tiles.delete(key);
+      })
+      .finally(() => {
+        this.inFlight--;
+        if (!this.destroyed && !this.suspended) this.pumpTiles();
+      });
+  }
+
+  /** Removes the stretched old tiles once sharp ones cover what is on screen. */
+  private retireStale(view: PageView): void {
+    if (!view.stale || !view.layer) return;
+    const dpr = window.devicePixelRatio;
+    const box = this.box(view.index);
+    const visible = {
+      left: (this.root.scrollLeft - box.left) * dpr,
+      right: (this.root.scrollLeft + this.root.clientWidth - box.left) * dpr,
+      top: (this.root.scrollTop - box.top) * dpr,
+      bottom: (this.root.scrollTop + this.root.clientHeight - box.top) * dpr,
+    };
+    const needed = tilesFor(view.layer.pageW, view.layer.pageH, visible);
+    if (needed.every((spec) => view.layer!.tiles.get(tileKey(spec))?.loaded)) {
+      this.dropLayer(view.stale);
+      view.stale = null;
+    }
+  }
+
+  // ---- text, selection and links ------------------------------------------------
+
+  private loadText(page: number): Promise<TextPage> {
+    let pending = this.text.get(page);
+    if (!pending) {
+      pending = this.backend.pageText(this.doc.id, page).then((raw) => {
+        const prepared = prepareText(raw);
+        this.textReady.set(page, prepared);
+        // Keep the synchronous map in step with the LRU.
+        if (this.textReady.size > 60) {
+          for (const key of this.textReady.keys()) {
+            if (!this.text.has(key)) this.textReady.delete(key);
+          }
+        }
+        return prepared;
+      });
+      pending.catch(() => this.text.delete(page));
+      this.text.set(page, pending);
+    }
+    return pending;
+  }
+
+  private loadLinks(page: number): Promise<LinkInfo[]> {
+    let pending = this.linkCache.get(page);
+    if (!pending) {
+      pending = this.backend.pageLinks(this.doc.id, page);
+      pending.catch(() => this.linkCache.delete(page));
+      this.linkCache.set(page, pending);
+    }
+    return pending;
+  }
+
+  private drawLinks(view: PageView, links: LinkInfo[]): void {
+    view.linksLoaded = true;
+    const s = Layout.scale(this.zoom);
+    view.links.replaceChildren(
+      ...links.map((link) => {
+        const el = document.createElement("a");
+        el.className = "link";
+        positionRect(el, link.rect, s);
+        el.title = link.uri ?? (link.page !== null ? `Go to page ${link.page + 1}` : "");
+        el.addEventListener("click", (event) => {
+          event.preventDefault();
+          void this.followLink(link);
+        });
+        // Let a drag that starts on a link still select text.
+        el.addEventListener("pointerdown", (event) => event.stopPropagation());
+        return el;
+      }),
+    );
+  }
+
+  /** Follows a link or bookmark target. */
+  async followLink(target: { page: number | null; y: number | null; uri: string | null }): Promise<void> {
+    if (target.page !== null) {
+      let offset = 0;
+      if (target.y !== null) {
+        try {
+          offset = Math.max(0, await this.backend.viewY(this.doc.id, target.page, target.y));
+        } catch {
+          offset = 0;
+        }
+      }
+      this.goToPage(target.page, offset);
+    } else if (target.uri) {
+      this.callbacks.onOpenUrl(target.uri);
+    }
+  }
+
+  /** Converts a pointer position to a page and a point on it, in points. */
+  private locate(clientX: number, clientY: number): { page: number; x: number; y: number } {
+    const rect = this.root.getBoundingClientRect();
+    const cx = clientX - rect.left + this.root.scrollLeft;
+    const cy = clientY - rect.top + this.root.scrollTop;
+    const page = this.layout.pageAt(cy, this.zoom);
+    const box = this.box(page);
+    const s = Layout.scale(this.zoom);
+    return { page, x: (cx - box.left) / s, y: (cy - box.top) / s };
+  }
+
+  private pointAt(clientX: number, clientY: number): TextPoint | null {
+    const where = this.locate(clientX, clientY);
+    const text = this.textReady.get(where.page);
+    if (!text) {
+      void this.loadText(where.page);
+      return null;
+    }
+    return { page: where.page, index: caretAt(text, where.x, where.y) };
+  }
+
+  private readonly onPointerDown = (event: PointerEvent): void => {
+    if (event.button !== 0) return;
+    // Clicks on the scrollbars land on the scroller itself; leave those alone.
+    if (event.target === this.root) return;
+    const point = this.pointAt(event.clientX, event.clientY);
+    if (!point) {
+      this.clearSelection();
+      return;
+    }
+    const text = this.textReady.get(point.page)!;
+
+    if (event.shiftKey && this.selection) {
+      this.selection = { anchor: this.selection.anchor, focus: point };
+      this.dragging = { mode: "char", origin: [this.selection.anchor, this.selection.anchor] };
+    } else if (event.detail >= 3) {
+      const [a, b] = lineAt(text, point.index);
+      const origin: [TextPoint, TextPoint] = [{ page: point.page, index: a }, { page: point.page, index: b }];
+      this.selection = { anchor: origin[0], focus: origin[1] };
+      this.dragging = { mode: "line", origin };
+    } else if (event.detail === 2) {
+      const [a, b] = wordAt(text, point.index);
+      const origin: [TextPoint, TextPoint] = [{ page: point.page, index: a }, { page: point.page, index: b }];
+      this.selection = { anchor: origin[0], focus: origin[1] };
+      this.dragging = { mode: "word", origin };
+    } else {
+      this.selection = { anchor: point, focus: point };
+      this.dragging = { mode: "char", origin: [point, point] };
+    }
+    this.root.setPointerCapture(event.pointerId);
+    this.lastPointer = { x: event.clientX, y: event.clientY };
+    this.autoScrollTimer = window.setInterval(this.autoScroll, 40);
+    this.selectionChanged();
+  };
+
+  private readonly onPointerMove = (event: PointerEvent): void => {
+    if (!this.dragging) {
+      // Show a text cursor over text.
+      const where = this.locate(event.clientX, event.clientY);
+      const text = this.textReady.get(where.page);
+      const over = text !== undefined && isOverText(text, where.x, where.y);
+      this.root.classList.toggle("over-text", over);
+      return;
+    }
+    this.lastPointer = { x: event.clientX, y: event.clientY };
+    this.extendSelection();
+  };
+
+  private extendSelection(): void {
+    if (!this.dragging || !this.selection || !this.lastPointer) return;
+    const point = this.pointAt(this.lastPointer.x, this.lastPointer.y);
+    if (!point) return;
+    const { mode, origin } = this.dragging;
+    if (mode === "char") {
+      this.selection = { anchor: this.selection.anchor, focus: point };
+    } else {
+      // Grow by whole words or lines, keeping the one first clicked selected.
+      const text = this.textReady.get(point.page)!;
+      const [a, b] = mode === "word" ? wordAt(text, point.index) : lineAt(text, point.index);
+      if (comparePoints(point, origin[0]) < 0) {
+        this.selection = { anchor: origin[1], focus: { page: point.page, index: a } };
+      } else {
+        this.selection = { anchor: origin[0], focus: { page: point.page, index: b } };
+      }
+    }
+    this.selectionChanged();
+  }
+
+  private readonly autoScroll = (): void => {
+    if (!this.dragging || !this.lastPointer) return;
+    const rect = this.root.getBoundingClientRect();
+    const edge = 28;
+    let dy = 0;
+    if (this.lastPointer.y < rect.top + edge) dy = -Math.min(40, (rect.top + edge - this.lastPointer.y) / 2 + 4);
+    else if (this.lastPointer.y > rect.bottom - edge) dy = Math.min(40, (this.lastPointer.y - rect.bottom + edge) / 2 + 4);
+    if (dy !== 0) {
+      this.root.scrollTop += dy;
+      this.extendSelection();
+    }
+  };
+
+  private readonly onPointerUp = (event: PointerEvent): void => {
+    if (!this.dragging) return;
+    this.dragging = null;
+    clearInterval(this.autoScrollTimer);
+    if (this.root.hasPointerCapture(event.pointerId)) this.root.releasePointerCapture(event.pointerId);
+    this.selectionChanged();
+  };
+
+  private selectionChanged(): void {
+    for (const view of this.pages.values()) this.drawOverlay(view);
+    this.callbacks.onSelectionChange(this.hasSelection());
+  }
+
+  /** Draws selection and search highlights for one page. */
+  private drawOverlay(view: PageView): void {
+    const s = Layout.scale(this.zoom);
+    const nodes: HTMLElement[] = [];
+
+    for (const hit of this.hits.get(view.index) ?? []) {
+      for (const rect of hit.rects) {
+        const el = document.createElement("div");
+        el.className = hit === this.currentHit ? "hit current" : "hit";
+        positionRect(el, rect, s, 1);
+        nodes.push(el);
+      }
+    }
+
+    if (this.selection && this.hasSelection()) {
+      const [start, end] = ordered(this.selection.anchor, this.selection.focus);
+      if (view.index >= start.page && view.index <= end.page) {
+        const text = this.textReady.get(view.index);
+        if (text) {
+          const from = view.index === start.page ? start.index : 0;
+          const to = view.index === end.page ? end.index : text.chars.length;
+          for (const rect of rangeRects(text, from, to)) {
+            const el = document.createElement("div");
+            el.className = "sel";
+            positionRect(el, rect, s);
+            nodes.push(el);
+          }
+        }
+      }
+    }
+    view.overlay.replaceChildren(...nodes);
+  }
+}
+
+function positionRect(el: HTMLElement, rect: Rect, scale: number, pad = 0): void {
+  el.style.left = `${rect.x * scale - pad}px`;
+  el.style.top = `${rect.y * scale - pad}px`;
+  el.style.width = `${rect.w * scale + 2 * pad}px`;
+  el.style.height = `${rect.h * scale + 2 * pad}px`;
+}
+
+function comparePoints(a: TextPoint, b: TextPoint): number {
+  return a.page !== b.page ? a.page - b.page : a.index - b.index;
+}
+
+function samePoint(a: TextPoint, b: TextPoint): boolean {
+  return comparePoints(a, b) === 0;
+}
+
+function ordered(a: TextPoint, b: TextPoint): [TextPoint, TextPoint] {
+  return comparePoints(a, b) <= 0 ? [a, b] : [b, a];
+}

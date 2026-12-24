@@ -1,0 +1,22 @@
+[package]
+name = "pdf-reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A lightweight desktop PDF reader and editor"
+
+[lib]
+name = "pdf_reader_lib"
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+pdf-core = { path = "../../crates/core" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

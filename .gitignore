@@ -5,3 +5,4 @@ vendor/pdfium/
 *.log
 .DS_Store
 Thumbs.db
+app/src-tauri/gen/

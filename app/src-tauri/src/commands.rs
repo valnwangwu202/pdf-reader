@@ -1,0 +1,161 @@
+//! Commands the interface can call. Each one hands the work to the engine on a
+//! background thread so the window never freezes.
+
+use std::sync::Arc;
+
+use pdf_core::{
+    CancelToken, DocId, DocInfo, Error, LinkInfo, OutlineItem, PageText, Priority, SearchHit, SearchOptions,
+    TileRequest,
+};
+use serde::Serialize;
+use tauri::ipc::{Channel, Response};
+use tauri::State;
+
+use crate::AppState;
+
+type CmdResult<T> = Result<T, Error>;
+
+/// Runs blocking engine work off the async runtime's core threads.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> CmdResult<T> + Send + 'static) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| Error::Engine(format!("background task failed: {e}")))?
+}
+
+fn register(state: &AppState, ticket: Option<u64>) -> CancelToken {
+    let token = CancelToken::new();
+    if let Some(ticket) = ticket {
+        state.tickets.lock().unwrap().insert(ticket, token.clone());
+    }
+    token
+}
+
+fn release(state: &AppState, ticket: Option<u64>) {
+    if let Some(ticket) = ticket {
+        state.tickets.lock().unwrap().remove(&ticket);
+    }
+}
+
+#[tauri::command]
+pub fn take_pending_files(state: State<'_, AppState>) -> Vec<String> {
+    std::mem::take(&mut *state.pending_files.lock().unwrap())
+}
+
+#[tauri::command]
+pub async fn open_document(state: State<'_, AppState>, path: String, password: Option<String>) -> CmdResult<DocInfo> {
+    let engine = state.engine.clone();
+    blocking(move || engine.open(path, password)).await
+}
+
+#[tauri::command]
+pub async fn close_document(state: State<'_, AppState>, doc: DocId) -> CmdResult<()> {
+    let engine = state.engine.clone();
+    blocking(move || engine.close(doc)).await
+}
+
+/// Returns raw RGBA pixels (`w * h * 4` bytes) with no encoding step.
+#[tauri::command]
+pub async fn render_tile(
+    state: State<'_, AppState>,
+    request: TileRequest,
+    background: bool,
+    ticket: Option<u64>,
+) -> CmdResult<Response> {
+    let engine = state.engine.clone();
+    let token = register(&state, ticket);
+    let priority = if background { Priority::Background } else { Priority::Visible };
+    let result = blocking(move || engine.render_tile(request, priority, token)).await;
+    release(&state, ticket);
+    result.map(|tile| Response::new(tile.rgba))
+}
+
+/// Abandons queued work the interface no longer needs, such as tiles scrolled out of view.
+#[tauri::command]
+pub fn cancel(state: State<'_, AppState>, tickets: Vec<u64>) {
+    let map = state.tickets.lock().unwrap();
+    for ticket in tickets {
+        if let Some(token) = map.get(&ticket) {
+            token.cancel();
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn page_text(state: State<'_, AppState>, doc: DocId, page: u32) -> CmdResult<Arc<PageText>> {
+    let engine = state.engine.clone();
+    blocking(move || engine.page_text(doc, page)).await
+}
+
+#[tauri::command]
+pub async fn page_links(state: State<'_, AppState>, doc: DocId, page: u32) -> CmdResult<Vec<LinkInfo>> {
+    let engine = state.engine.clone();
+    blocking(move || engine.page_links(doc, page)).await
+}
+
+#[tauri::command]
+pub async fn outline(state: State<'_, AppState>, doc: DocId) -> CmdResult<Vec<OutlineItem>> {
+    let engine = state.engine.clone();
+    blocking(move || engine.outline(doc)).await
+}
+
+#[tauri::command]
+pub async fn view_y(state: State<'_, AppState>, doc: DocId, page: u32, user_y: f32) -> CmdResult<f32> {
+    let engine = state.engine.clone();
+    blocking(move || engine.view_y(doc, page, user_y)).await
+}
+
+#[tauri::command]
+pub async fn page_label(state: State<'_, AppState>, doc: DocId, page: u32) -> CmdResult<Option<String>> {
+    let engine = state.engine.clone();
+    blocking(move || engine.page_label(doc, page)).await
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "event", rename_all = "camelCase")]
+pub enum SearchEvent {
+    /// Matches found on one page.
+    Hits { hits: Vec<SearchHit> },
+    /// How far the search has got.
+    #[serde(rename_all = "camelCase")]
+    Progress { pages_done: u32 },
+}
+
+/// Searches the whole document starting at `start_page` and wrapping round, streaming
+/// results as they are found. Resolves to `true` if it ran to the end, `false` if cancelled.
+#[tauri::command]
+pub async fn search(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page_count: u32,
+    start_page: u32,
+    query: String,
+    options: SearchOptions,
+    ticket: u64,
+    on_event: Channel<SearchEvent>,
+) -> CmdResult<bool> {
+    let engine = state.engine.clone();
+    let token = register(&state, Some(ticket));
+    let result = blocking(move || {
+        for step in 0..page_count {
+            if token.is_cancelled() {
+                return Ok(false);
+            }
+            let page = (start_page + step) % page_count.max(1);
+            match engine.search_page(doc, page, &query, options, token.clone()) {
+                Ok(hits) if !hits.is_empty() => {
+                    let _ = on_event.send(SearchEvent::Hits { hits });
+                }
+                Ok(_) => {}
+                Err(Error::Cancelled) => return Ok(false),
+                Err(e) => return Err(e),
+            }
+            if step % 16 == 15 || step + 1 == page_count {
+                let _ = on_event.send(SearchEvent::Progress { pages_done: step + 1 });
+            }
+        }
+        Ok(true)
+    })
+    .await;
+    release(&state, Some(ticket));
+    result
+}

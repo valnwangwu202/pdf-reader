@@ -1,0 +1,98 @@
+import { useEffect, useState } from "react";
+import type { FitMode } from "../lib/layout";
+import { IconDown, IconMinus, IconPlus, IconSearch, IconSidebar, IconUp } from "./icons";
+
+interface Props {
+  page: number;
+  pageCount: number;
+  zoom: number;
+  fit: FitMode;
+  sidebarOpen: boolean;
+  onToggleSidebar(): void;
+  onPage(page: number): void;
+  onZoomStep(direction: 1 | -1): void;
+  onZoom(zoom: number): void;
+  onFit(fit: FitMode): void;
+  onFind(): void;
+}
+
+const PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+
+export function Toolbar(props: Props) {
+  const { page, pageCount, zoom, fit } = props;
+  const [pageText, setPageText] = useState(String(page + 1));
+  useEffect(() => setPageText(String(page + 1)), [page]);
+
+  const commitPage = () => {
+    const n = Number.parseInt(pageText, 10);
+    if (Number.isFinite(n) && n >= 1 && n <= pageCount) props.onPage(n - 1);
+    else setPageText(String(page + 1));
+  };
+
+  const percent = `${Math.round(zoom * 100)}%`;
+  const selectValue = fit === "width" ? "fit-width" : fit === "page" ? "fit-page" : "custom";
+
+  return (
+    <div className="toolbar">
+      <button className={props.sidebarOpen ? "tool active" : "tool"} onClick={props.onToggleSidebar} title="Show or hide the side panel (F4)">
+        <IconSidebar />
+      </button>
+      <div className="tool-sep" />
+      <button className="tool" onClick={() => props.onPage(page - 1)} disabled={page <= 0} title="Previous page">
+        <IconUp />
+      </button>
+      <button className="tool" onClick={() => props.onPage(page + 1)} disabled={page >= pageCount - 1} title="Next page">
+        <IconDown />
+      </button>
+      <input
+        className="page-input"
+        value={pageText}
+        inputMode="numeric"
+        aria-label="Page number"
+        onChange={(e) => setPageText(e.target.value)}
+        onFocus={(e) => e.target.select()}
+        onBlur={commitPage}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            commitPage();
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+      />
+      <span className="page-count">of {pageCount}</span>
+      <div className="tool-sep" />
+      <button className="tool" onClick={() => props.onZoomStep(-1)} title="Zoom out (Ctrl+-)">
+        <IconMinus />
+      </button>
+      <select
+        className="zoom-select"
+        value={selectValue}
+        aria-label="Zoom"
+        onChange={(e) => {
+          const v = e.target.value;
+          if (v === "fit-width") props.onFit("width");
+          else if (v === "fit-page") props.onFit("page");
+          else if (v !== "custom") props.onZoom(Number(v));
+        }}
+      >
+        <option value="custom" hidden>
+          {percent}
+        </option>
+        <option value="fit-width">Fit width{fit === "width" ? ` (${percent})` : ""}</option>
+        <option value="fit-page">Fit page{fit === "page" ? ` (${percent})` : ""}</option>
+        {PRESETS.map((p) => (
+          <option key={p} value={p}>
+            {Math.round(p * 100)}%
+          </option>
+        ))}
+      </select>
+      <button className="tool" onClick={() => props.onZoomStep(1)} title="Zoom in (Ctrl++)">
+        <IconPlus />
+      </button>
+      <div className="tool-spacer" />
+      <button className="tool" onClick={props.onFind} title="Find (Ctrl+F)">
+        <IconSearch />
+      </button>
+    </div>
+  );
+}

@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "resources": { "../../vendor/pdfium/win-x64/bin/pdfium.dll": "pdfium.dll" }
+  }
+}
