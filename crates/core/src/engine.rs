@@ -321,9 +321,11 @@ impl<'a> Worker<'a> {
             }
             Request::AddAnnotation { doc, page, draft, id, reply } => {
                 let id = id.unwrap_or_else(annotations::new_id);
-                let _ = reply.send(
-                    self.doc(doc).and_then(|d| d.page(page).and_then(|p| annotations::add(&p.page, &p.geometry, &draft, &id))),
-                );
+                let _ = reply.send(self.doc(doc).and_then(|d| {
+                    d.page(page)?;
+                    let p = d.pages.front().unwrap();
+                    annotations::add(&d.document, &p.page, &p.geometry, &draft, &id)
+                }));
             }
             Request::RemoveAnnotation { doc, page, id, reply } => {
                 let _ = reply.send(self.doc(doc).and_then(|d| d.page(page).and_then(|p| annotations::remove(&p.page, &id))));

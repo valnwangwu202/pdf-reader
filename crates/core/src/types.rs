@@ -130,6 +130,8 @@ pub enum AnnotationKind {
     Ink,
     Rectangle,
     Ellipse,
+    /// Text typed straight onto the page.
+    Text,
 }
 
 /// What is needed to create an annotation. All geometry is in view space.
@@ -143,8 +145,10 @@ pub struct AnnotationDraft {
     /// Ink: each stroke as a flat list of x, y pairs.
     #[serde(default)]
     pub strokes: Vec<Vec<f32>>,
-    /// Notes and shapes: the box the annotation occupies. For a note only the top-left
-    /// corner matters. Ignored for markup and ink, whose box follows their geometry.
+    /// Notes, shapes and text boxes: the box the annotation occupies. For a note only
+    /// the top-left corner matters; for a text box the width is where lines wrap (zero
+    /// for no wrapping) and the height follows the text. Ignored for markup and ink,
+    /// whose box follows their geometry.
     #[serde(default)]
     pub rect: Option<Rect>,
     /// Main colour as "#rrggbb".
@@ -158,7 +162,10 @@ pub struct AnnotationDraft {
     /// Line width in points for ink and shapes.
     #[serde(default = "one")]
     pub width: f32,
-    /// The comment attached to the annotation.
+    /// Text boxes: the size of the type in points.
+    #[serde(default = "twelve")]
+    pub font_size: f32,
+    /// The comment attached to the annotation; for a text box, the text itself.
     #[serde(default)]
     pub contents: String,
     #[serde(default)]
@@ -167,6 +174,10 @@ pub struct AnnotationDraft {
 
 fn one() -> f32 {
     1.0
+}
+
+fn twelve() -> f32 {
+    12.0
 }
 
 /// An annotation as it exists in the document.

@@ -24,6 +24,7 @@ fn main() {
         fill: None,
         opacity: 1.0,
         width: 2.0,
+        font_size: 12.0,
         contents: format!("{kind:?} comment"),
         author: "Demo".into(),
     };
@@ -61,6 +62,11 @@ fn main() {
     let mut note = base(AnnotationKind::Note, "#ffcc00");
     note.rect = Some(Rect { x: 400.0, y: 130.0, w: 0.0, h: 0.0 });
     drafts.push(note);
+    let mut text = base(AnnotationKind::Text, "#0000cc");
+    text.font_size = 16.0;
+    text.rect = Some(Rect { x: 100.0, y: 560.0, w: 220.0, h: 0.0 });
+    text.contents = "Typed straight onto the page, and wrapped when the line gets too long.\nSecond paragraph.".into();
+    drafts.push(text);
     for d in drafts {
         engine.add_annotation(doc, 0, d, None).expect("annotation should be added");
     }

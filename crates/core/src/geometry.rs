@@ -64,6 +64,15 @@ impl PageGeometry {
         (x + self.left, y + self.bottom)
     }
 
+    /// The matrix that places upright text with its baseline starting at a view-space
+    /// point, so it reads left to right on screen whatever the page rotation.
+    pub fn text_matrix(&self, vx: f32, vy: f32) -> [f32; 6] {
+        let (ox, oy) = self.to_user(vx, vy);
+        let (rx, ry) = self.to_user(vx + 1.0, vy);
+        let (ux, uy) = self.to_user(vx, vy - 1.0);
+        [rx - ox, ry - oy, ux - ox, uy - oy, ox, oy]
+    }
+
     pub fn rect_to_view(&self, r: &UserRect) -> Rect {
         let (x1, y1) = self.to_view(r.left, r.bottom);
         let (x2, y2) = self.to_view(r.right, r.top);

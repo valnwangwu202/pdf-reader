@@ -69,6 +69,7 @@ fn draft(kind: AnnotationKind, color: &str) -> AnnotationDraft {
         fill: None,
         opacity: 1.0,
         width: 2.0,
+        font_size: 12.0,
         contents: String::new(),
         author: "Tester".into(),
     }
@@ -329,4 +330,97 @@ fn saving_a_protected_file_keeps_it_protected() {
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].draft.contents, "private");
     engine().close(again).unwrap();
+}
+
+/// How many pixels in a box (in points) are not white, sampled at 2 pixels per point.
+fn ink_in(doc: DocId, page: u32, r: Rect) -> usize {
+    let (x, y) = ((r.x * 2.0).floor() as i32, (r.y * 2.0).floor() as i32);
+    let (w, h) = ((r.w * 2.0).ceil().max(1.0) as u32, (r.h * 2.0).ceil().max(1.0) as u32);
+    let t = engine().render_tile(TileRequest { doc, page, scale: 2.0, x, y, w, h }, Priority::Visible, CancelToken::new()).unwrap();
+    t.rgba.chunks_exact(4).filter(|p| p[0] < 200 || p[1] < 200 || p[2] < 200).count()
+}
+
+#[test]
+fn text_boxes_put_readable_text_on_the_page() {
+    let path = copy_of("basic.pdf", "text");
+    let doc = engine().open(&path, None).unwrap().id;
+    let page = 2;
+    let mut d = draft(AnnotationKind::Text, "#0000cc");
+    d.font_size = 18.0;
+    d.rect = Some(Rect { x: 100.0, y: 600.0, w: 0.0, h: 0.0 });
+    d.contents = "Hello text box".into();
+    let before = ink_in(doc, page, Rect { x: 90.0, y: 590.0, w: 300.0, h: 60.0 });
+    assert_eq!(before, 0);
+    let made = engine().add_annotation(doc, page, d.clone(), None).unwrap();
+    assert_eq!(made.draft.kind, AnnotationKind::Text);
+    assert_eq!((made.draft.contents.as_str(), made.draft.color.as_str(), made.draft.font_size), ("Hello text box", "#0000cc", 18.0));
+    let b = made.bounds;
+    assert!((b.x - 100.0).abs() < 0.01 && (b.y - 600.0).abs() < 0.01, "{b:?}");
+    assert!(b.w > 90.0 && b.w < 150.0, "about the width of the words at 18 pt: {b:?}");
+    assert!((b.h - (18.0 * 1.2 + 4.5)).abs() < 0.01, "{b:?}");
+    // The words are drawn, in blue, inside the box and nowhere else.
+    let inside = ink_in(doc, page, b);
+    assert!(inside > 300, "text should be visible, {inside} pixels drawn");
+    assert_eq!(ink_in(doc, page, Rect { x: 90.0, y: 590.0, w: 300.0, h: 60.0 }), inside);
+    let blue = (0..(b.w * 2.0) as i32)
+        .flat_map(|i| (0..(b.h * 2.0) as i32).map(move |j| (i, j)))
+        .map(|(i, j)| color_at(doc, page, b.x + i as f32 / 2.0, b.y + j as f32 / 2.0))
+        .filter(|c| c[2] > 150 && c[0] < 60 && c[1] < 60)
+        .count();
+    assert!(blue > 100, "{blue} solid blue pixels");
+
+    // A narrow box wraps onto more lines; an explicit line break makes another.
+    let mut narrow = d.clone();
+    narrow.rect = Some(Rect { x: 100.0, y: 300.0, w: 70.0, h: 0.0 });
+    narrow.contents = "Hello text box\nagain".into();
+    let narrow = engine().add_annotation(doc, page, narrow, None).unwrap();
+    let lines = ((narrow.bounds.h - 4.5) / (18.0 * 1.2)).round() as u32;
+    assert!(lines >= 3, "expected at least three lines, got {lines}: {:?}", narrow.bounds);
+    assert!(narrow.bounds.w <= 80.0, "{:?}", narrow.bounds);
+    assert_eq!(narrow.draft.rect.unwrap().w, 70.0, "the wrapping width is remembered");
+    assert_eq!(narrow.draft.contents, "Hello text box\nagain");
+
+    // Empty text is refused.
+    let mut empty = d.clone();
+    empty.contents = "  ".into();
+    assert!(matches!(engine().add_annotation(doc, page, empty, None), Err(Error::BadRequest(_))));
+
+    // It survives saving, and can be removed afterwards.
+    engine().save(doc, None).unwrap();
+    let after = engine().annotations(doc, page).unwrap();
+    assert_eq!(after, vec![made.clone(), narrow]);
+    assert_eq!(ink_in(doc, page, b), inside);
+    engine().remove_annotation(doc, page, &made.id).unwrap();
+    assert_eq!(ink_in(doc, page, b), 0);
+    engine().close(doc).unwrap();
+}
+
+#[test]
+fn text_boxes_read_upright_on_rotated_pages() {
+    let doc = engine().open(copy_of("rotated.pdf", "text-rotated"), None).unwrap().id;
+    for page in 0..4 {
+        let mut d = draft(AnnotationKind::Text, "#cc0000");
+        d.font_size = 20.0;
+        // Find a blank patch of this page to write on.
+        let (x, y) = [(40.0, 60.0), (300.0, 300.0), (200.0, 400.0), (60.0, 300.0), (350.0, 60.0)]
+            .into_iter()
+            .find(|&(x, y)| ink_in(doc, page, Rect { x: x - 20.0, y: y - 20.0, w: 160.0, h: 70.0 }) == 0)
+            .expect("a blank patch");
+        d.rect = Some(Rect { x, y, w: 0.0, h: 0.0 });
+        d.contents = "Upright".into();
+        let made = engine().add_annotation(doc, page, d, None).unwrap();
+        let b = made.bounds;
+        assert!((b.x - x).abs() < 0.01 && (b.y - y).abs() < 0.01, "page {page}: {b:?}");
+        // Wider than tall on screen means it reads left to right, whatever the page rotation.
+        assert!(b.w > b.h * 2.0, "page {page}: {b:?}");
+        let inside = ink_in(doc, page, b);
+        assert!(inside > 200, "page {page}: {inside} pixels drawn inside the box");
+        let around = ink_in(doc, page, Rect { x: b.x - 20.0, y: b.y - 20.0, w: b.w + 40.0, h: b.h + 40.0 });
+        assert_eq!(around, inside, "page {page}: nothing drawn outside the box");
+        // The capital U has two tall stems: the left half of the first letter's column
+        // is inked near the top of the line, as it would not be if the text were upside down.
+        let top_left = ink_in(doc, page, Rect { x: b.x, y: b.y + 4.0, w: 6.0, h: 6.0 });
+        assert!(top_left > 5, "page {page}: the text should start at the top-left, found {top_left}");
+    }
+    engine().close(doc).unwrap();
 }

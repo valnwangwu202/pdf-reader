@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{Error, Result};
 use crate::geometry::PageGeometry;
-use crate::pdfium::{self, Annot, Page, UserRect};
+use crate::pdfium::{self, Annot, Document, Page, UserRect};
 use crate::types::*;
 
 /// A private key holding the exact style an annotation was created with, because PDFium
@@ -68,8 +68,10 @@ fn format_color(rgb: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
 }
 
-fn kind_of(subtype: i32) -> Option<AnnotationKind> {
-    Some(match subtype {
+fn kind_of(annot: &Annot) -> Option<AnnotationKind> {
+    Some(match annot.subtype() {
+        // Text boxes are stored as stamps (see `add`); other programs' stamps are left alone.
+        pdfium::SUBTYPE_STAMP if decode_style(&annot.string(STYLE_KEY)).is_some_and(|s| s.font_size > 0.0) => AnnotationKind::Text,
         pdfium::SUBTYPE_HIGHLIGHT => AnnotationKind::Highlight,
         pdfium::SUBTYPE_UNDERLINE => AnnotationKind::Underline,
         pdfium::SUBTYPE_STRIKEOUT => AnnotationKind::Strikeout,
@@ -92,6 +94,7 @@ fn subtype_of(kind: AnnotationKind) -> i32 {
         AnnotationKind::Ink => pdfium::SUBTYPE_INK,
         AnnotationKind::Rectangle => pdfium::SUBTYPE_SQUARE,
         AnnotationKind::Ellipse => pdfium::SUBTYPE_CIRCLE,
+        AnnotationKind::Text => pdfium::SUBTYPE_STAMP,
     }
 }
 
@@ -106,11 +109,15 @@ struct Style {
     fill: Option<[u8; 3]>,
     opacity: f32,
     width: f32,
+    /// Type size for text boxes; zero for everything else.
+    font_size: f32,
+    /// The width a text box wraps at; zero for none.
+    wrap: f32,
 }
 
 fn encode_style(s: &Style) -> String {
     let fill = s.fill.map(format_color).unwrap_or_default();
-    format!("1;{};{};{};{}", format_color(s.color), fill, s.opacity, s.width)
+    format!("1;{};{};{};{};{};{}", format_color(s.color), fill, s.opacity, s.width, s.font_size, s.wrap)
 }
 
 fn decode_style(text: &str) -> Option<Style> {
@@ -122,7 +129,9 @@ fn decode_style(text: &str) -> Option<Style> {
     let fill = parts.next().and_then(parse_color);
     let opacity = parts.next()?.parse().ok()?;
     let width = parts.next()?.parse().ok()?;
-    Some(Style { color, fill, opacity, width })
+    let font_size = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0.0);
+    let wrap = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0.0);
+    Some(Style { color, fill, opacity, width, font_size, wrap })
 }
 
 /// Finds colours in an appearance stream written by another program: the last stroke
@@ -163,13 +172,13 @@ fn style_of(annot: &Annot, kind: AnnotationKind) -> Style {
     };
     let opacity = annot.number("CA").or(alpha.map(|a| f32::from(a) / 255.0)).unwrap_or(1.0).clamp(0.0, 1.0);
     let width = annot.border_width().filter(|w| *w > 0.0).unwrap_or(1.0);
-    Style { color, fill, opacity, width }
+    Style { color, fill, opacity, width, font_size: 0.0, wrap: 0.0 }
 }
 
 // ---- reading ------------------------------------------------------------------------
 
 fn read(annot: &Annot, geometry: &PageGeometry) -> Option<Annotation> {
-    let kind = kind_of(annot.subtype())?;
+    let kind = kind_of(annot)?;
     let mut id = annot.string("NM");
     if id.is_empty() {
         // Give it a name so it can be found again. This alone does not count as a change.
@@ -204,11 +213,17 @@ fn read(annot: &Annot, geometry: &PageGeometry) -> Option<Annotation> {
             kind,
             quads,
             strokes,
-            rect: matches!(kind, AnnotationKind::Note | AnnotationKind::Rectangle | AnnotationKind::Ellipse).then_some(rect),
+            rect: match kind {
+                AnnotationKind::Note | AnnotationKind::Rectangle | AnnotationKind::Ellipse => Some(rect),
+                // A text box remembers its wrapping width rather than its drawn width.
+                AnnotationKind::Text => Some(Rect { w: style.wrap, ..rect }),
+                _ => None,
+            },
             color: format_color(style.color),
             fill: style.fill.map(format_color),
             opacity: style.opacity,
             width: style.width,
+            font_size: if kind == AnnotationKind::Text { style.font_size } else { 12.0 },
             contents: annot.string("Contents"),
             author: annot.string("T"),
         },
@@ -220,7 +235,7 @@ pub fn list(page: &Page, geometry: &PageGeometry) -> Vec<Annotation> {
 }
 
 fn index_of(page: &Page, id: &str) -> Option<u32> {
-    (0..page.annotation_count()).find(|&i| page.annotation(i).is_some_and(|a| kind_of(a.subtype()).is_some() && a.string("NM") == id))
+    (0..page.annotation_count()).find(|&i| page.annotation(i).is_some_and(|a| kind_of(&a).is_some() && a.string("NM") == id))
 }
 
 pub fn get(page: &Page, geometry: &PageGeometry, id: &str) -> Result<Annotation> {
@@ -249,8 +264,43 @@ fn grow(r: UserRect, by: f32) -> UserRect {
     UserRect { left: r.left - by, right: r.right + by, bottom: r.bottom - by, top: r.top + by }
 }
 
+/// Breaks text into lines no wider than `limit` points (no limit if zero or less).
+fn wrap_text(text: &str, limit: f32, measure: &dyn Fn(&str) -> f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let paragraph = paragraph.trim_end_matches('\r');
+        if limit <= 0.0 || measure(paragraph) <= limit {
+            lines.push(paragraph.to_owned());
+            continue;
+        }
+        let mut line = String::new();
+        for word in paragraph.split(' ') {
+            let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+            if measure(&candidate) <= limit {
+                line = candidate;
+                continue;
+            }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            // A single word wider than the box is broken wherever it has to be.
+            for ch in word.chars() {
+                let mut longer = line.clone();
+                longer.push(ch);
+                if !line.is_empty() && measure(&longer) > limit {
+                    lines.push(std::mem::replace(&mut line, ch.to_string()));
+                } else {
+                    line = longer;
+                }
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
+
 /// Adds an annotation and returns it as stored.
-pub fn add(page: &Page, geometry: &PageGeometry, draft: &AnnotationDraft, id: &str) -> Result<Annotation> {
+pub fn add(doc: &Document, page: &Page, geometry: &PageGeometry, draft: &AnnotationDraft, id: &str) -> Result<Annotation> {
     let color = parse_color(&draft.color).ok_or_else(|| bad("colour must look like #rrggbb"))?;
     let fill = match &draft.fill {
         Some(text) => Some(parse_color(text).ok_or_else(|| bad("fill colour must look like #rrggbb"))?),
@@ -259,7 +309,18 @@ pub fn add(page: &Page, geometry: &PageGeometry, draft: &AnnotationDraft, id: &s
     if !(draft.opacity.is_finite() && draft.width.is_finite()) {
         return Err(bad("opacity and width must be numbers"));
     }
-    let style = Style { color, fill, opacity: draft.opacity.clamp(0.05, 1.0), width: draft.width.clamp(0.25, 24.0) };
+    if !draft.font_size.is_finite() {
+        return Err(bad("text size must be a number"));
+    }
+    let is_text = draft.kind == AnnotationKind::Text;
+    let mut style = Style {
+        color,
+        fill,
+        opacity: draft.opacity.clamp(0.05, 1.0),
+        width: draft.width.clamp(0.25, 24.0),
+        font_size: if is_text { draft.font_size.clamp(4.0, 144.0) } else { 0.0 },
+        wrap: 0.0,
+    };
     let alpha = (style.opacity * 255.0).round() as u8;
 
     // Work out the geometry before touching the document, so bad input changes nothing.
@@ -267,6 +328,8 @@ pub fn add(page: &Page, geometry: &PageGeometry, draft: &AnnotationDraft, id: &s
         Quads(Vec<[(f32, f32); 4]>),
         Strokes(Vec<Vec<(f32, f32)>>),
         Box,
+        /// Lines of text, each with the view-space point where its baseline starts.
+        Lines(Vec<(String, f32, f32)>),
     }
     let (shape, bounds) = match draft.kind {
         k if is_markup(k) => {
@@ -314,6 +377,25 @@ pub fn add(page: &Page, geometry: &PageGeometry, draft: &AnnotationDraft, id: &s
             }
             (Shape::Box, geometry.rect_to_user(&Rect { x: at.x, y: at.y, w: NOTE_SIZE, h: NOTE_SIZE }))
         }
+        AnnotationKind::Text => {
+            let at = draft.rect.ok_or_else(|| bad("text needs a position"))?;
+            if !finite([at.x, at.y, at.w]) {
+                return Err(bad("text needs a valid position"));
+            }
+            if draft.contents.trim().is_empty() || draft.contents.chars().count() > 20_000 {
+                return Err(bad("a text box needs some text"));
+            }
+            let size = style.font_size;
+            style.wrap = at.w.max(0.0);
+            let measure = |text: &str| doc.new_text(size, text).map_or(0.0, |t| t.width());
+            let lines = wrap_text(&draft.contents, style.wrap, &measure);
+            let line_height = size * 1.2;
+            let widest = lines.iter().map(|l| measure(l)).fold(0.0, f32::max);
+            let bounds = Rect { x: at.x, y: at.y, w: widest.max(style.wrap).max(1.0) + 2.0, h: lines.len() as f32 * line_height + size * 0.25 };
+            // The first baseline sits one type size below the top of the box.
+            let placed = lines.into_iter().enumerate().map(|(i, text)| (text, at.x + 1.0, at.y + size + i as f32 * line_height)).collect();
+            (Shape::Lines(placed), geometry.rect_to_user(&bounds))
+        }
         _ => {
             let rect = draft.rect.ok_or_else(|| bad("a shape needs a box"))?;
             if !finite([rect.x, rect.y, rect.w, rect.h]) || rect.w <= 0.0 || rect.h <= 0.0 {
@@ -329,8 +411,26 @@ pub fn add(page: &Page, geometry: &PageGeometry, draft: &AnnotationDraft, id: &s
         Shape::Quads(quads) => ok &= quads.iter().all(|q| annot.add_quad(*q)),
         Shape::Strokes(strokes) => ok &= strokes.iter().all(|s| annot.add_ink_stroke(s)),
         Shape::Box => {}
+        Shape::Lines(lines) => {
+            for (text, x, baseline) in lines {
+                if text.is_empty() {
+                    continue;
+                }
+                let Some(object) = doc.new_text(style.font_size, text) else {
+                    ok = false;
+                    break;
+                };
+                ok &= object.set_fill([color[0], color[1], color[2], alpha]);
+                object.transform(geometry.text_matrix(*x, *baseline));
+                ok &= annot.append(object);
+            }
+            // Adding text can move the box; put it back where it was worked out to be.
+            ok &= annot.set_rect(bounds);
+        }
     }
-    ok &= annot.set_color(false, [color[0], color[1], color[2], alpha]);
+    if !is_text {
+        ok &= annot.set_color(false, [color[0], color[1], color[2], alpha]);
+    }
     if let Some(fill) = fill.filter(|_| matches!(draft.kind, AnnotationKind::Rectangle | AnnotationKind::Ellipse)) {
         ok &= annot.set_color(true, [fill[0], fill[1], fill[2], alpha]);
     }
@@ -391,11 +491,15 @@ mod tests {
 
     #[test]
     fn styles_survive_a_round_trip() {
-        let style = Style { color: [1, 2, 255], fill: Some([9, 8, 7]), opacity: 0.4, width: 2.5 };
+        let style = Style { color: [1, 2, 255], fill: Some([9, 8, 7]), opacity: 0.4, width: 2.5, font_size: 14.0, wrap: 120.0 };
         let back = decode_style(&encode_style(&style)).unwrap();
         assert_eq!((back.color, back.fill, back.opacity, back.width), ([1, 2, 255], Some([9, 8, 7]), 0.4, 2.5));
-        let plain = decode_style(&encode_style(&Style { color: [0, 0, 0], fill: None, opacity: 1.0, width: 1.0 })).unwrap();
+        assert_eq!((back.font_size, back.wrap), (14.0, 120.0));
+        let plain =
+            decode_style(&encode_style(&Style { color: [0, 0, 0], fill: None, opacity: 1.0, width: 1.0, font_size: 0.0, wrap: 0.0 })).unwrap();
         assert_eq!(plain.fill, None);
+        // Styles written before text boxes existed still read.
+        assert_eq!(decode_style("1;#000000;;1;2").unwrap().font_size, 0.0);
         assert!(decode_style("garbage").is_none());
     }
 
@@ -405,6 +509,16 @@ mod tests {
         assert_eq!(stroke, Some([255, 0, 0]));
         assert_eq!(fill, Some([0, 128, 255]));
         assert_eq!(colors_in_appearance("BT /F1 12 Tf ET"), (None, None));
+    }
+
+    #[test]
+    fn wraps_text_at_words_and_breaks_overlong_words() {
+        // Every character is one unit wide.
+        let measure = |s: &str| s.chars().count() as f32;
+        assert_eq!(wrap_text("one two three", 7.0, &measure), ["one two", "three"]);
+        assert_eq!(wrap_text("a\n\nb", 7.0, &measure), ["a", "", "b"]);
+        assert_eq!(wrap_text("abcdefghij kl", 4.0, &measure), ["abcd", "efgh", "ij", "kl"]);
+        assert_eq!(wrap_text("no limit at all", 0.0, &measure), ["no limit at all"]);
     }
 
     #[test]

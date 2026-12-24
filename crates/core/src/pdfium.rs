@@ -39,6 +39,7 @@ pub const SUBTYPE_HIGHLIGHT: c_int = 9;
 pub const SUBTYPE_UNDERLINE: c_int = 10;
 pub const SUBTYPE_SQUIGGLY: c_int = 11;
 pub const SUBTYPE_STRIKEOUT: c_int = 12;
+pub const SUBTYPE_STAMP: c_int = 13;
 pub const SUBTYPE_INK: c_int = 15;
 
 /// Why a document could not be opened.
@@ -285,6 +286,17 @@ impl<'a> Document<'a> {
         Some(Target { page: Some(page as u32), y, uri: None })
     }
 
+    /// A new piece of text in the standard Helvetica font, not yet placed anywhere.
+    pub fn new_text(&self, size: f32, text: &str) -> Option<TextObject<'a>> {
+        let handle = unsafe { self.lib.FPDFPageObj_NewTextObj(self.handle, "Helvetica", size) };
+        if handle.is_null() {
+            return None;
+        }
+        let object = TextObject { lib: self.lib, handle };
+        let text = wide(text);
+        (unsafe { self.lib.FPDFText_SetText(object.handle, text.as_ptr()) } != 0).then_some(object)
+    }
+
     /// Writes the whole document, with every change made so far, to `file`.
     pub fn save(&self, file: File) -> Result<File, ()> {
         let mut sink = FileSink { base: FPDF_FILEWRITE { version: 1, WriteBlock: Some(write_block) }, file, failed: false };
@@ -313,6 +325,45 @@ pub struct Target {
     /// Vertical position on the target page in raw user space.
     pub y: Option<f32>,
     pub uri: Option<String>,
+}
+
+/// A run of text that belongs to nothing yet. Dropping it frees it; `Annot::append`
+/// hands it over to an annotation instead.
+pub struct TextObject<'a> {
+    lib: Lib<'a>,
+    handle: FPDF_PAGEOBJECT,
+}
+
+impl TextObject<'_> {
+    /// Width of the text as it will be drawn, in points.
+    pub fn width(&self) -> f32 {
+        let (mut left, mut bottom, mut right, mut top) = (0f32, 0f32, 0f32, 0f32);
+        let ok = unsafe { self.lib.FPDFPageObj_GetBounds(self.handle, &mut left, &mut bottom, &mut right, &mut top) };
+        if ok != 0 {
+            right.max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    pub fn set_fill(&self, rgba: [u8; 4]) -> bool {
+        unsafe {
+            self.lib.FPDFPageObj_SetFillColor(self.handle, rgba[0] as c_uint, rgba[1] as c_uint, rgba[2] as c_uint, rgba[3] as c_uint) != 0
+        }
+    }
+
+    /// Places the text: `m` maps its own space (baseline start at the origin) to user space.
+    pub fn transform(&self, m: [f32; 6]) {
+        unsafe {
+            self.lib.FPDFPageObj_Transform(self.handle, m[0].into(), m[1].into(), m[2].into(), m[3].into(), m[4].into(), m[5].into())
+        };
+    }
+}
+
+impl Drop for TextObject<'_> {
+    fn drop(&mut self) {
+        unsafe { self.lib.FPDFPageObj_Destroy(self.handle) };
+    }
 }
 
 // ---- pages --------------------------------------------------------------------------
@@ -545,6 +596,15 @@ impl Annot<'_> {
     /// The drawing instructions of the normal appearance, if the annotation has one.
     pub fn appearance(&self) -> String {
         utf16_out(|buf, len| unsafe { self.lib.FPDFAnnot_GetAP(self.handle, 0, buf.cast(), len) })
+    }
+
+    /// Adds text to a stamp annotation, which then owns it.
+    pub fn append(&self, object: TextObject) -> bool {
+        let ok = unsafe { self.lib.FPDFAnnot_AppendObject(self.handle, object.handle) != 0 };
+        if ok {
+            std::mem::forget(object);
+        }
+        ok
     }
 
     pub fn set_printable(&self) -> bool {
