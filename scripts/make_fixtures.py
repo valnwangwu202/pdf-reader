@@ -104,6 +104,38 @@ def long():
     c.save()
 
 
+def form():
+    """A fillable form: text boxes, a tick box, a pair of options, a drop-down and a list."""
+    c = canvas.Canvas(str(OUT / "form.pdf"), pagesize=A4, invariant=1)
+    c.setTitle("Form fixture")
+    w, h = A4
+    f = c.acroForm
+    c.setFont("Helvetica", 16)
+    c.drawString(72, h - 80, "Application form")
+    c.setFont("Helvetica", 11)
+    c.drawString(72, h - 125, "Full name")
+    f.textfield(name="name", tooltip="Full name", x=180, y=h - 135, width=250, height=22, borderStyle="inset", forceBorder=True)
+    c.drawString(72, h - 165, "Email")
+    f.textfield(name="email", x=180, y=h - 175, width=250, height=22, value="old@example.com", forceBorder=True)
+    c.drawString(72, h - 205, "Comments")
+    f.textfield(name="comments", x=180, y=h - 275, width=250, height=82, fieldFlags="multiline", forceBorder=True)
+    c.drawString(72, h - 305, "Subscribe")
+    f.checkbox(name="subscribe", x=180, y=h - 312, size=16, buttonStyle="check", forceBorder=True)
+    c.drawString(72, h - 340, "Contact by")
+    f.radio(name="contact", value="phone", x=180, y=h - 347, size=16, selected=False, forceBorder=True)
+    c.drawString(202, h - 340, "Phone")
+    f.radio(name="contact", value="post", x=260, y=h - 347, size=16, selected=True, forceBorder=True)
+    c.drawString(282, h - 340, "Post")
+    c.drawString(72, h - 380, "Country")
+    f.choice(name="country", x=180, y=h - 390, width=150, height=22, options=["Ireland", "Nigeria", "France"], value="Ireland", forceBorder=True)
+    c.drawString(72, h - 420, "Interests")
+    f.listbox(name="interests", x=180, y=h - 490, width=150, height=80, options=["Reading", "Music", "Sport", "Travel"], value="Music", forceBorder=True)
+    c.drawString(72, h - 520, "Reference")
+    f.textfield(name="reference", x=180, y=h - 530, width=150, height=22, value="REF-001", fieldFlags="readOnly", forceBorder=True)
+    c.showPage()
+    c.save()
+
+
 def broken():
     (OUT / "broken.pdf").write_bytes(b"This is not a PDF file at all.\n" * 20)
 
@@ -113,6 +145,7 @@ if __name__ == "__main__":
     rotated()
     encrypted()
     long()
+    form()
     broken()
     for p in sorted(OUT.glob("*.pdf")):
         print(f"{p.name}: {p.stat().st_size} bytes")

@@ -220,3 +220,60 @@ pub enum PageEdit {
         at: u32,
     },
 }
+
+/// What sort of control a form field is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldKind {
+    Text,
+    Checkbox,
+    Radio,
+    Dropdown,
+    List,
+    /// A push button; it can be seen but does nothing here.
+    Button,
+    /// A place for a digital signature; it can be seen but not signed here.
+    Signature,
+}
+
+/// One choice of a drop-down or list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldOption {
+    pub label: String,
+    pub selected: bool,
+}
+
+/// One control of a fillable form, placed in view space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormField {
+    /// Identifies the control on its page; stable until the pages change.
+    pub index: u32,
+    pub kind: FieldKind,
+    pub name: String,
+    /// A fuller description from the form's author, when there is one.
+    pub label: String,
+    pub rect: Rect,
+    /// The words in a text box, or the chosen item of a drop-down.
+    pub value: String,
+    /// For tick boxes and option buttons.
+    pub checked: bool,
+    pub options: Vec<FieldOption>,
+    pub read_only: bool,
+    pub multiline: bool,
+    pub password: bool,
+    /// A drop-down that also lets the reader type their own answer.
+    pub editable: bool,
+    /// A list that allows several choices at once.
+    pub multi_select: bool,
+}
+
+/// A new answer for a form field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum FieldChange {
+    Text(String),
+    Checked(bool),
+    /// The choices to pick, by position in the field's options.
+    Select(Vec<u32>),
+}

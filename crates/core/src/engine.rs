@@ -16,7 +16,7 @@ use pdfium_render::prelude::{Pdfium, PdfiumLibraryBindingsAccessor};
 use crate::annotations;
 use crate::error::{Error, Result};
 use crate::geometry::PageGeometry;
-use crate::pdfium::{Document, Lib, OpenError, Page, Target};
+use crate::pdfium::{self, Document, Lib, OpenError, Page, Target};
 use crate::search;
 use crate::types::*;
 
@@ -141,6 +141,8 @@ enum Request {
         edit: PageEdit,
         reply: Reply<DocInfo>,
     },
+    FormFields { doc: DocId, page: u32, reply: Reply<Vec<FormField>> },
+    SetFormField { doc: DocId, page: u32, index: u32, change: FieldChange, reply: Reply<Vec<FormField>> },
     ExtractPages {
         doc: DocId,
         pages: Vec<u32>,
@@ -351,6 +353,17 @@ impl Engine {
             path,
             reply,
         })
+    }
+
+    /// The fillable controls on a page; empty for a document without a form.
+    pub fn form_fields(&self, doc: DocId, page: u32) -> Result<Vec<FormField>> {
+        self.call(Priority::Interactive, |reply| Request::FormFields { doc, page, reply })
+    }
+
+    /// Fills in one control and returns the page's controls as they are afterwards
+    /// (choosing one option button clears its partners). Nothing is written until `save`.
+    pub fn set_form_field(&self, doc: DocId, page: u32, index: u32, change: FieldChange) -> Result<Vec<FormField>> {
+        self.call(Priority::Interactive, |reply| Request::SetFormField { doc, page, index, change, reply })
     }
 
     /// Rotates, deletes, reorders or inserts pages, and returns the document's new shape.
@@ -578,6 +591,12 @@ impl<'a> Worker<'a> {
             Request::Save { doc, path, reply } => {
                 let _ = reply.send(self.save(doc, path));
             }
+            Request::FormFields { doc, page, reply } => {
+                let _ = reply.send(self.form_fields(doc, page));
+            }
+            Request::SetFormField { doc, page, index, change, reply } => {
+                let _ = reply.send(self.set_form_field(doc, page, index, change));
+            }
             Request::EditPages { doc, edit, reply } => {
                 let _ = reply.send(self.edit_pages(doc, edit));
             }
@@ -684,6 +703,60 @@ impl<'a> Worker<'a> {
         let (fresh, info) = self.load(id, &target, password.as_deref())?;
         self.docs.insert(id, fresh);
         Ok(info)
+    }
+
+    fn form_fields(&mut self, id: DocId, page: u32) -> Result<Vec<FormField>> {
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        if !doc.document.has_form() {
+            return Ok(Vec::new());
+        }
+        let loaded = doc.page(page)?;
+        Ok(read_fields(&loaded.page, &loaded.geometry))
+    }
+
+    fn set_form_field(&mut self, id: DocId, page: u32, index: u32, change: FieldChange) -> Result<Vec<FormField>> {
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        let loaded = doc.page(page)?;
+        let bad = |why: &str| Error::BadRequest(why.to_owned());
+        let widget = loaded.page.widget(index).ok_or_else(|| bad("that is not a form field"))?;
+        if widget.flags & pdfium::FIELD_FLAG_READONLY != 0 {
+            return Err(bad("this field cannot be changed"));
+        }
+        let page_ref = &loaded.page;
+        let ok = match (widget.kind, change) {
+            (pdfium::FIELD_TEXT, FieldChange::Text(text)) => page_ref.set_widget_text(index, &text),
+            (pdfium::FIELD_COMBO, FieldChange::Text(text)) if widget.flags & pdfium::FIELD_FLAG_COMBO_EDIT != 0 => {
+                page_ref.set_widget_text(index, &text)
+            }
+            (pdfium::FIELD_CHECKBOX, FieldChange::Checked(on)) => on == widget.checked || page_ref.click_widget(index),
+            // An option button is switched off by choosing one of its partners.
+            (pdfium::FIELD_RADIO, FieldChange::Checked(true)) => widget.checked || page_ref.click_widget(index),
+            (pdfium::FIELD_COMBO | pdfium::FIELD_LIST, FieldChange::Select(picks)) => {
+                let count = widget.options.len() as u32;
+                let many = widget.kind == pdfium::FIELD_LIST && widget.flags & pdfium::FIELD_FLAG_MULTI_SELECT != 0;
+                if picks.iter().any(|p| *p >= count) || (!many && picks.len() != 1) {
+                    return Err(bad("that choice is not on the list"));
+                }
+                let mut ok = true;
+                if many {
+                    for (i, (_, was)) in widget.options.iter().enumerate() {
+                        let want = picks.contains(&(i as u32));
+                        if want != *was {
+                            ok &= page_ref.select_widget_option(index, i as u32, want);
+                        }
+                    }
+                } else {
+                    ok = page_ref.select_widget_option(index, picks[0], true);
+                }
+                ok
+            }
+            _ => return Err(bad("that answer does not fit this kind of field")),
+        };
+        if !ok {
+            return Err(Error::Engine("the field could not be changed".into()));
+        }
+        let fields = read_fields(&loaded.page, &loaded.geometry);
+        Ok(fields)
     }
 
     fn edit_pages(&mut self, id: DocId, edit: PageEdit) -> Result<DocInfo> {
@@ -871,6 +944,40 @@ fn describe(id: DocId, path: &Path, document: &Document) -> Result<DocInfo> {
         has_outline: document.first_bookmark().is_some(),
         pages,
     })
+}
+
+/// The form controls on a page, in view space.
+fn read_fields(page: &Page, geometry: &PageGeometry) -> Vec<FormField> {
+    (0..page.annotation_count())
+        .filter_map(|index| {
+            let w = page.widget(index)?;
+            let kind = match w.kind {
+                pdfium::FIELD_TEXT => FieldKind::Text,
+                pdfium::FIELD_CHECKBOX => FieldKind::Checkbox,
+                pdfium::FIELD_RADIO => FieldKind::Radio,
+                pdfium::FIELD_COMBO => FieldKind::Dropdown,
+                pdfium::FIELD_LIST => FieldKind::List,
+                pdfium::FIELD_PUSHBUTTON => FieldKind::Button,
+                pdfium::FIELD_SIGNATURE => FieldKind::Signature,
+                _ => return None,
+            };
+            Some(FormField {
+                index,
+                kind,
+                name: w.name,
+                label: w.label,
+                rect: geometry.rect_to_view(&w.rect),
+                value: w.value,
+                checked: w.checked,
+                options: w.options.into_iter().map(|(label, selected)| FieldOption { label, selected }).collect(),
+                read_only: w.flags & pdfium::FIELD_FLAG_READONLY != 0,
+                multiline: w.flags & pdfium::FIELD_FLAG_MULTILINE != 0,
+                password: w.flags & pdfium::FIELD_FLAG_PASSWORD != 0,
+                editable: w.flags & pdfium::FIELD_FLAG_COMBO_EDIT != 0,
+                multi_select: w.flags & pdfium::FIELD_FLAG_MULTI_SELECT != 0,
+            })
+        })
+        .collect()
 }
 
 /// Checks a list of page numbers: in range, no repeats, not empty.

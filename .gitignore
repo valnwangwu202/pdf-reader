@@ -7,3 +7,4 @@ vendor/pdfium/
 Thumbs.db
 app/src-tauri/gen/
 app/e2e/screenshots/
+__pycache__/

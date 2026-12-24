@@ -32,6 +32,19 @@ const ANNOT_COLOR: FPDFANNOT_COLORTYPE = 0;
 const ANNOT_INTERIOR_COLOR: FPDFANNOT_COLORTYPE = 1;
 const ANNOT_FLAG_PRINT: c_int = 4;
 
+pub const SUBTYPE_WIDGET: c_int = 20;
+pub const FIELD_PUSHBUTTON: c_int = 1;
+pub const FIELD_CHECKBOX: c_int = 2;
+pub const FIELD_RADIO: c_int = 3;
+pub const FIELD_COMBO: c_int = 4;
+pub const FIELD_LIST: c_int = 5;
+pub const FIELD_TEXT: c_int = 6;
+pub const FIELD_SIGNATURE: c_int = 7;
+pub const FIELD_FLAG_READONLY: c_int = 1 << 0;
+pub const FIELD_FLAG_MULTILINE: c_int = 1 << 12;
+pub const FIELD_FLAG_PASSWORD: c_int = 1 << 13;
+pub const FIELD_FLAG_COMBO_EDIT: c_int = 1 << 18;
+pub const FIELD_FLAG_MULTI_SELECT: c_int = 1 << 21;
 pub const SUBTYPE_TEXT: c_int = 1;
 pub const SUBTYPE_SQUARE: c_int = 5;
 pub const SUBTYPE_CIRCLE: c_int = 6;
@@ -171,7 +184,17 @@ pub struct Document<'a> {
     // Kept alive for as long as PDFium may read from the file. A document made from
     // scratch has no file behind it.
     _file: Option<(Box<FPDF_FILEACCESS>, Box<FileSource>)>,
+    /// PDFium's form machinery for this document; null when it has no fillable form.
+    form: FPDF_FORMHANDLE,
+    _form_info: Option<Box<FPDF_FORMFILLINFO>>,
 }
+
+// PDFium calls these while a form is being filled in. Nothing is on screen at that
+// moment (the app redraws the page afterwards), so they have nothing to do.
+unsafe extern "C" fn form_invalidate(_: *mut FPDF_FORMFILLINFO, _: FPDF_PAGE, _: f64, _: f64, _: f64, _: f64) {}
+unsafe extern "C" fn form_set_cursor(_: *mut FPDF_FORMFILLINFO, _: c_int) {}
+unsafe extern "C" fn form_kill_timer(_: *mut FPDF_FORMFILLINFO, _: c_int) {}
+unsafe extern "C" fn form_on_change(_: *mut FPDF_FORMFILLINFO) {}
 
 impl<'a> Document<'a> {
     /// Opens a file. PDFium reads it on demand, so the file stays open until drop.
@@ -196,11 +219,15 @@ impl<'a> Document<'a> {
                 _ => OpenError::Other,
             });
         }
-        Ok(Document {
+        let mut document = Document {
             lib,
             handle,
             _file: Some((access, source)),
-        })
+            form: std::ptr::null_mut(),
+            _form_info: None,
+        };
+        document.start_form();
+        Ok(document)
     }
 
     /// A new document with no pages, to copy pages into.
@@ -210,7 +237,35 @@ impl<'a> Document<'a> {
             lib,
             handle,
             _file: None,
+            form: std::ptr::null_mut(),
+            _form_info: None,
         })
+    }
+
+    /// Switches on PDFium's form machinery if the document has a fillable form.
+    fn start_form(&mut self) {
+        if unsafe { self.lib.FPDF_GetFormType(self.handle) } == 0 {
+            return;
+        }
+        // The other callbacks stay empty; PDFium checks each before calling it. Timers
+        // (used only to blink the text cursor) are among those left out.
+        let mut info: Box<FPDF_FORMFILLINFO> = Box::new(unsafe { std::mem::zeroed() });
+        info.version = 1;
+        info.FFI_Invalidate = Some(form_invalidate);
+        info.FFI_SetCursor = Some(form_set_cursor);
+        info.FFI_KillTimer = Some(form_kill_timer);
+        info.FFI_OnChange = Some(form_on_change);
+        let form = unsafe { self.lib.FPDFDOC_InitFormFillEnvironment(self.handle, &mut *info) };
+        if !form.is_null() {
+            // The app marks fillable boxes itself, so PDFium's own tint is switched off.
+            unsafe { self.lib.FPDF_RemoveFormFieldHighlight(form) };
+            self.form = form;
+            self._form_info = Some(info);
+        }
+    }
+
+    pub fn has_form(&self) -> bool {
+        !self.form.is_null()
     }
 
     /// Removes a page. Any `Page` loaded from this document must be dropped first.
@@ -265,9 +320,16 @@ impl<'a> Document<'a> {
 
     pub fn load_page(&self, index: u32) -> Option<Page<'a>> {
         let handle = unsafe { self.lib.FPDF_LoadPage(self.handle, index as c_int) };
-        (!handle.is_null()).then_some(Page {
+        if handle.is_null() {
+            return None;
+        }
+        if !self.form.is_null() {
+            unsafe { self.lib.FORM_OnAfterLoadPage(handle, self.form) };
+        }
+        Some(Page {
             lib: self.lib,
             handle,
+            form: self.form,
         })
     }
 
@@ -443,6 +505,9 @@ impl<'a> Document<'a> {
 
 impl Drop for Document<'_> {
     fn drop(&mut self) {
+        if !self.form.is_null() {
+            unsafe { self.lib.FPDFDOC_ExitFormFillEnvironment(self.form) };
+        }
         unsafe { self.lib.FPDF_CloseDocument(self.handle) };
     }
 }
@@ -525,6 +590,21 @@ impl Drop for TextObject<'_> {
 pub struct Page<'a> {
     lib: Lib<'a>,
     handle: FPDF_PAGE,
+    /// The document's form machinery, or null.
+    form: FPDF_FORMHANDLE,
+}
+
+/// One control of a fillable form, as PDFium describes it.
+pub struct Widget {
+    pub kind: c_int,
+    pub flags: c_int,
+    pub name: String,
+    pub label: String,
+    pub value: String,
+    pub checked: bool,
+    /// Each choice of a drop-down or list, and whether it is picked.
+    pub options: Vec<(String, bool)>,
+    pub rect: UserRect,
 }
 
 impl<'a> Page<'a> {
@@ -596,6 +676,21 @@ impl<'a> Page<'a> {
                 &clip,
                 FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER,
             );
+            if !self.form.is_null() {
+                // Form controls are drawn by the form machinery, on top of the page.
+                let (pw, ph) = self.size();
+                self.lib.FPDF_FFLDraw(
+                    self.form,
+                    bitmap,
+                    self.handle,
+                    dx.round() as c_int,
+                    dy.round() as c_int,
+                    (pw * scale).round() as c_int,
+                    (ph * scale).round() as c_int,
+                    0,
+                    FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER,
+                );
+            }
             self.lib.FPDFBitmap_Destroy(bitmap);
         }
         Some(pixels)
@@ -650,6 +745,84 @@ impl<'a> Page<'a> {
 
     // ---- annotations ----------------------------------------------------------------
 
+    /// The form control held by annotation `index`, if that annotation is one.
+    pub fn widget(&self, index: u32) -> Option<Widget> {
+        if self.form.is_null() {
+            return None;
+        }
+        let annot = self.annotation(index)?;
+        if annot.subtype() != SUBTYPE_WIDGET {
+            return None;
+        }
+        let (lib, form, a) = (self.lib, self.form, annot.handle);
+        let kind = unsafe { lib.FPDFAnnot_GetFormFieldType(form, a) };
+        if kind < 0 {
+            return None;
+        }
+        let options = (0..unsafe { lib.FPDFAnnot_GetOptionCount(form, a) }.max(0))
+            .map(|i| {
+                let label = utf16_out(|buf, len| unsafe { lib.FPDFAnnot_GetOptionLabel(form, a, i, buf.cast(), len) });
+                (label, unsafe { lib.FPDFAnnot_IsOptionSelected(form, a, i) } != 0)
+            })
+            .collect();
+        Some(Widget {
+            kind,
+            flags: unsafe { lib.FPDFAnnot_GetFormFieldFlags(form, a) },
+            name: utf16_out(|buf, len| unsafe { lib.FPDFAnnot_GetFormFieldName(form, a, buf.cast(), len) }),
+            label: utf16_out(|buf, len| unsafe { lib.FPDFAnnot_GetFormFieldAlternateName(form, a, buf.cast(), len) }),
+            value: utf16_out(|buf, len| unsafe { lib.FPDFAnnot_GetFormFieldValue(form, a, buf.cast(), len) }),
+            checked: unsafe { lib.FPDFAnnot_IsChecked(form, a) } != 0,
+            options,
+            rect: annot.rect(),
+        })
+    }
+
+    /// Replaces what is typed in a text box or an editable drop-down.
+    pub fn set_widget_text(&self, index: u32, text: &str) -> bool {
+        let Some(annot) = self.annotation(index) else { return false };
+        let text = wide(text);
+        unsafe {
+            if self.form.is_null() || self.lib.FORM_SetFocusedAnnot(self.form, annot.handle) == 0 {
+                return false;
+            }
+            self.lib.FORM_SelectAllText(self.form, self.handle);
+            self.lib.FORM_ReplaceSelection(self.form, self.handle, text.as_ptr());
+            // Leaving the box is what makes PDFium keep the new words and redraw the box.
+            self.lib.FORM_ForceToKillFocus(self.form);
+        }
+        true
+    }
+
+    /// Clicks a tick box or option button, as a mouse would.
+    pub fn click_widget(&self, index: u32) -> bool {
+        let Some(annot) = self.annotation(index) else { return false };
+        if self.form.is_null() {
+            return false;
+        }
+        let r = annot.rect();
+        let (x, y) = (f64::from(r.left + r.right) / 2.0, f64::from(r.bottom + r.top) / 2.0);
+        unsafe {
+            self.lib.FORM_OnMouseMove(self.form, self.handle, 0, x, y);
+            self.lib.FORM_OnLButtonDown(self.form, self.handle, 0, x, y);
+            self.lib.FORM_OnLButtonUp(self.form, self.handle, 0, x, y);
+            self.lib.FORM_ForceToKillFocus(self.form);
+        }
+        true
+    }
+
+    /// Picks (or unpicks) one choice of a drop-down or list.
+    pub fn select_widget_option(&self, index: u32, option: u32, selected: bool) -> bool {
+        let Some(annot) = self.annotation(index) else { return false };
+        unsafe {
+            if self.form.is_null() || self.lib.FORM_SetFocusedAnnot(self.form, annot.handle) == 0 {
+                return false;
+            }
+            let ok = self.lib.FORM_SetIndexSelected(self.form, self.handle, option as c_int, FPDF_BOOL::from(selected)) != 0;
+            self.lib.FORM_ForceToKillFocus(self.form);
+            ok
+        }
+    }
+
     pub fn annotation_count(&self) -> u32 {
         unsafe { self.lib.FPDFPage_GetAnnotCount(self.handle) }.max(0) as u32
     }
@@ -680,6 +853,9 @@ impl<'a> Page<'a> {
 
 impl Drop for Page<'_> {
     fn drop(&mut self) {
+        if !self.form.is_null() {
+            unsafe { self.lib.FORM_OnBeforeClosePage(self.handle, self.form) };
+        }
         unsafe { self.lib.FPDF_ClosePage(self.handle) };
     }
 }
