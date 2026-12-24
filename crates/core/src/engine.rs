@@ -1829,8 +1829,21 @@ impl<'a> Worker<'a> {
         }
         // The old objects come off the page but are kept, so the edit can be taken back.
         loaded.page.detach_objects(&remove);
-        // The rest of the line moves up or along to meet the new words.
         let by = new_reach - old_reach;
+        // A centred line stays centred, and a line set to the right keeps its right
+        // edge, when it stands alone and level on an upright page.
+        if let (Some(object), true) = (new_object, followers.is_empty() && by.abs() > 0.01 && dx > 0.999 && loaded.geometry.turns() == 0) {
+            let index = lines.iter().position(|l| std::ptr::eq(l, target)).unwrap_or(0);
+            let slide = match textedit::setting(&lines, index, loaded.geometry.view_w) {
+                textedit::Setting::Left => 0.0,
+                textedit::Setting::Middle => -by / 2.0,
+                textedit::Setting::Right => -by,
+            };
+            if slide != 0.0 {
+                loaded.page.shift_objects(&[object], slide * dx, slide * dy);
+            }
+        }
+        // The rest of the line moves up or along to meet the new words.
         let shift = if !followers.is_empty() && by.abs() > 0.01 { (by * dx, by * dy) } else { (0.0, 0.0) };
         if shift != (0.0, 0.0) {
             loaded.page.shift_objects(&followers, shift.0, shift.1);

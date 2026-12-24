@@ -170,6 +170,37 @@ def spaced():
     c.save()
 
 
+def aligned():
+    """A letter with lines set to the left, in the middle and to the right, to check
+    that an edited line stays where its setting puts it."""
+    c = canvas.Canvas(str(OUT / "aligned.pdf"), pagesize=A4, invariant=1, pageCompression=1)
+    w, h = A4
+    left, right = 72, w - 72
+    c.setFont("Helvetica", 11)
+    y = h - 80
+    for words in ["14 Harbour Road", "Kinsale, County Cork", "3 March 2025"]:
+        c.drawRightString(right, y, words)
+        y -= 15
+    c.setFont("Helvetica-Bold", 18)
+    c.drawCentredString(w / 2, h - 170, "Notice of the Annual Meeting")
+    c.setFont("Helvetica-Oblique", 12)
+    c.drawCentredString(w / 2, h - 192, "to be held in the parish hall")
+    c.setFont("Times-Roman", 12)
+    y = h - 240
+    body = [
+        (20, "Members are asked to come to the annual meeting of the society, where the"),
+        (0, "accounts for the year will be read and a new committee chosen. Tea will be"),
+        (0, "served afterwards. Please bring this notice with you."),
+        (20, "Anyone who cannot come may send a note to the secretary before the day."),
+    ]
+    for indent, words in body:
+        c.drawString(left + indent, y, words)
+        y -= 16
+    c.setFont("Helvetica", 11)
+    c.drawRightString(right, y - 30, "Signed, the secretary")
+    c.save()
+
+
 def broken():
     (OUT / "broken.pdf").write_bytes(b"This is not a PDF file at all.\n" * 20)
 
@@ -181,6 +212,7 @@ if __name__ == "__main__":
     long()
     form()
     spaced()
+    aligned()
     broken()
     for p in sorted(OUT.glob("*.pdf")):
         print(f"{p.name}: {p.stat().st_size} bytes")

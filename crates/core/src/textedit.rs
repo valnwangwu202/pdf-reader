@@ -26,6 +26,53 @@ pub struct Line {
     pub bullet: Vec<usize>,
 }
 
+/// How a line is set on the page, which decides the edge that stays put when its words change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    /// Begins at a fixed place; the usual case.
+    Left,
+    /// Centred: both ends move.
+    Middle,
+    /// Ends at a fixed place, like an address block at the right of a letter.
+    Right,
+}
+
+/// Works out how line `target` is set, from the other lines on its page (`page_w` is
+/// the page's width). Only a line with clear evidence is called anything but `Left`.
+pub fn setting(lines: &[Line], target: usize, page_w: f32) -> Setting {
+    const NEAR: f32 = 1.5;
+    let near = |a: f32, b: f32| (a - b).abs() < NEAR;
+    let t = &lines[target].line;
+    let (left, middle, right) = (t.rect.x, t.rect.x + t.rect.w / 2.0, t.rect.x + t.rect.w);
+    let mut others = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if i == target || l.line.text.trim().is_empty() {
+            continue;
+        }
+        // Something else on the same row: the line is part of a table or columns.
+        if (l.line.baseline - t.baseline).abs() < t.size.max(l.line.size) * 0.5 {
+            return Setting::Left;
+        }
+        // A line of the very same width shares every edge and so says nothing.
+        if !(near(l.line.rect.x, left) && near(l.line.rect.x + l.line.rect.w, right)) {
+            others.push(&l.line.rect);
+        }
+    }
+    if others.iter().any(|r| near(r.x, left)) {
+        return Setting::Left;
+    }
+    if near(middle, page_w / 2.0) || others.iter().any(|r| near(r.x + r.w / 2.0, middle)) {
+        return Setting::Middle;
+    }
+    // A first line set in from the margin also ends where its paragraph does, but it
+    // is nearly as wide as the page's widest line; a line set to the right is short.
+    let widest = others.iter().map(|r| r.w).fold(0.0, f32::max);
+    if t.rect.w < widest * 0.6 && others.iter().any(|r| near(r.x + r.w, right)) {
+        return Setting::Right;
+    }
+    Setting::Left
+}
+
 /// Fonts stored in a PDF usually hold only the letters the document uses. Setting a
 /// letter the font lacks draws a blank or, worse, a different letter, so the safe set
 /// is exactly the characters already drawn in that font somewhere in the document.

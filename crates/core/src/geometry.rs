@@ -22,6 +22,11 @@ pub struct PageGeometry {
 }
 
 impl PageGeometry {
+    /// Clockwise quarter turns the page is shown with.
+    pub fn turns(&self) -> u8 {
+        self.turns
+    }
+
     #[cfg(test)]
     pub fn new(left: f32, bottom: f32, box_w: f32, box_h: f32, turns: u8) -> Self {
         let turns = turns % 4;

@@ -70,8 +70,8 @@ fn changing_words_keeps_the_place_and_the_documents_own_font() {
     let path = copy_of("embedded-fonts.pdf", "change");
     let info = e.open(&path, None).unwrap();
     let lines = e.text_lines(info.id, 0).unwrap();
-    // A body line: plain weight, a good length.
-    let line = lines.iter().find(|l| !l.bold && !l.italic && l.text.split_whitespace().count() >= 6).unwrap().clone();
+    // A body line: plain weight, a good length, starting at the left margin.
+    let line = lines.iter().find(|l| !l.bold && !l.italic && l.rect.x < 100.0 && l.text.split_whitespace().count() >= 6).unwrap().clone();
     // Rearranging the line's own words uses only letters its font is known to have.
     let mut words: Vec<&str> = line.text.split_whitespace().collect();
     words.reverse();
@@ -347,4 +347,53 @@ fn a_deletion_taken_back_can_be_made_again() {
     assert_eq!(e.redo_text(info.id).unwrap().unwrap().lines, deleted);
     assert_eq!(e.redo_text(info.id).unwrap().unwrap().lines, added);
     e.close(info.id).unwrap();
+}
+
+#[test]
+fn a_centred_line_stays_centred_and_a_right_hand_line_keeps_its_right_edge() {
+    let e = engine();
+    let path = copy_of("aligned.pdf", "aligned");
+    let info = e.open(&path, None).unwrap();
+    let lines = e.text_lines(info.id, 0).unwrap();
+    let find = |lines: &[TextLine], words: &str| lines.iter().find(|l| l.text.trim() == words).unwrap_or_else(|| panic!("{words:?} is on the page")).clone();
+    let middle = |l: &TextLine| l.rect.x + l.rect.w / 2.0;
+    let right = |l: &TextLine| l.rect.x + l.rect.w;
+
+    // The heading is centred: made shorter, it is still centred.
+    let heading = find(&lines, "Notice of the Annual Meeting");
+    let result = e.edit_text(info.id, 0, edit(heading.rect, "Annual Meeting")).unwrap();
+    let now = find(&result.lines, "Annual Meeting");
+    assert!(now.rect.w < heading.rect.w - 50.0);
+    assert!((middle(&now) - middle(&heading)).abs() < 1.0, "centre moved from {} to {}", middle(&heading), middle(&now));
+
+    // The address is set to the right: made longer, it grows to the left.
+    let town = find(&result.lines, "Kinsale, County Cork");
+    let result = e.edit_text(info.id, 0, edit(town.rect, "Kinsale, County Cork, Ireland")).unwrap();
+    let now = find(&result.lines, "Kinsale, County Cork, Ireland");
+    assert!((right(&now) - right(&town)).abs() < 1.0, "right edge moved from {} to {}", right(&town), right(&now));
+    assert!(now.rect.x < town.rect.x - 20.0);
+
+    // Body text keeps its left edge, also a first line set in from the margin,
+    // which happens to end near where the others do.
+    for words in ["served afterwards. Please bring this notice with you.", "Anyone who cannot come may send a note to the secretary before the day."] {
+        let line = find(&result.lines, words);
+        let result = e.edit_text(info.id, 0, edit(line.rect, "Please come.")).unwrap();
+        let now = find(&result.lines, "Please come.");
+        assert!((now.rect.x - line.rect.x).abs() < 0.6, "{words:?} moved its left edge");
+        // Taken back, so the next line is judged against the page as it was.
+        e.undo_text(info.id).unwrap();
+    }
+
+    // Undo puts the right-hand line back exactly.
+    let undone = e.undo_text(info.id).unwrap();
+    let back = undone.expect("there was an edit to take back").lines;
+    let town_again = find(&back, "Kinsale, County Cork");
+    assert!((town_again.rect.x - town.rect.x).abs() < 0.1);
+
+    e.save(info.id, None).unwrap();
+    e.close(info.id).unwrap();
+    let again = e.open(&path, None).unwrap();
+    let saved = e.text_lines(again.id, 0).unwrap();
+    assert!((middle(&find(&saved, "Annual Meeting")) - middle(&heading)).abs() < 1.0, "still centred in the saved file");
+    e.close(again.id).unwrap();
 }
