@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use pdf_core::{
     Annotation, AnnotationDraft, CancelToken, DocId, DocInfo, Error, FieldChange, FormField,
-    LinkInfo, OutlineItem, PageEdit, PageText, Priority, SearchHit, SearchOptions, TileRequest,
+    LinkInfo, NewText, OutlineItem, PageEdit, PageText, Priority, SearchHit, SearchOptions,
+    TextEdit, TextEditResult, TextLine, TileRequest,
 };
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
@@ -223,6 +224,33 @@ pub async fn set_form_field(
 ) -> CmdResult<Vec<FormField>> {
     let engine = state.engine.clone();
     blocking(move || engine.set_form_field(doc, page, index, change)).await
+}
+
+/// The page's own text, in the stretches offered for editing.
+#[tauri::command]
+pub async fn text_lines(state: State<'_, AppState>, doc: DocId, page: u32) -> CmdResult<Vec<TextLine>> {
+    let engine = state.engine.clone();
+    blocking(move || engine.text_lines(doc, page)).await
+}
+
+/// Changes or deletes a stretch of the page's own text.
+#[tauri::command]
+pub async fn edit_text(state: State<'_, AppState>, doc: DocId, page: u32, edit: TextEdit) -> CmdResult<TextEditResult> {
+    let engine = state.engine.clone();
+    blocking(move || engine.edit_text(doc, page, edit)).await
+}
+
+/// Sets new words on the page.
+#[tauri::command]
+pub async fn add_text(state: State<'_, AppState>, doc: DocId, page: u32, text: NewText) -> CmdResult<TextEditResult> {
+    let engine = state.engine.clone();
+    blocking(move || engine.add_text(doc, page, text)).await
+}
+
+/// The font families on this computer that text can be set in.
+#[tauri::command]
+pub async fn font_families() -> CmdResult<Vec<String>> {
+    blocking(|| Ok(pdf_core::Engine::font_families())).await
 }
 
 /// Rotates, deletes, reorders or inserts pages. Nothing is written until the document is saved.

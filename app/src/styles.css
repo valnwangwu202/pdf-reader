@@ -1250,3 +1250,141 @@ textarea.field {
   top: auto;
   bottom: 0;
 }
+
+/* ---- Edit PDF: changing the page's own words ---- */
+
+.page-edit {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.edit-line {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: auto;
+  cursor: text;
+  border-radius: 2px;
+  outline: 1px dashed rgba(26, 115, 232, 0.4);
+  outline-offset: 1px;
+}
+
+.edit-line:hover {
+  outline: 1px solid #1a73e8;
+  background: rgba(26, 115, 232, 0.08);
+}
+
+.edit-line.locked {
+  cursor: not-allowed;
+  outline-color: rgba(128, 128, 128, 0.35);
+}
+
+.edit-line.locked:hover {
+  outline: 1px dashed rgba(128, 128, 128, 0.6);
+  background: none;
+}
+
+.viewer.editing,
+.viewer.editing.over-text {
+  cursor: text;
+}
+
+/* While editing, links and form boxes stay out of the way. */
+.viewer.editing .page-links,
+.viewer.editing .field {
+  pointer-events: none;
+}
+
+.line-editor {
+  position: absolute;
+  z-index: 8;
+}
+
+.line-editor-bar {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  white-space: nowrap;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+
+.line-editor-bar select,
+.line-editor-bar input,
+.line-editor-bar button {
+  height: 26px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.line-editor-bar .edit-font {
+  width: 170px;
+  padding: 0 4px;
+}
+
+.line-editor-bar .edit-size {
+  width: 54px;
+  padding: 0 4px;
+}
+
+.line-editor-bar button {
+  min-width: 26px;
+  padding: 0 7px;
+  cursor: pointer;
+}
+
+.line-editor-bar .edit-bold {
+  font-weight: 700;
+}
+
+.line-editor-bar .edit-italic {
+  font-style: italic;
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.line-editor-bar button.on {
+  color: #fff;
+  background: #1a73e8;
+  border-color: #1a73e8;
+}
+
+.edit-input {
+  display: block;
+  box-sizing: content-box;
+  min-width: 40px;
+  margin: 0;
+  padding: 0 2px 0 0;
+  border: none;
+  /* Covers the page's own copy of the words while they are being changed. */
+  background: #fff;
+  outline: 1.5px solid #1a73e8;
+  outline-offset: 1px;
+}
+
+@media print {
+  .page-edit,
+  .line-editor {
+    display: none;
+  }
+}
+
+.tool.edit-button {
+  display: flex;
+  align-items: center;
+  width: auto;
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}

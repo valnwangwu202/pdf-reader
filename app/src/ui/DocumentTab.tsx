@@ -78,6 +78,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
         onOpenUrl: (url) => callbacks.current.onOpenUrl(url),
         onAnnotationSelect: (id, anchor) => setPicked(id && anchor ? { id, anchor } : null),
         onToolChange: setToolState,
+        onNotice: (message) => callbacks.current.onNotice(message),
         onError: fail,
       },
       saved ? { zoom: saved.zoom, fit: saved.fit, page: saved.page, offset: saved.offset } : { fit: "width" },
@@ -254,6 +255,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
       hooks.__viewer = instance;
       hooks.__annotations = store;
       (window as unknown as { __editPages?: typeof editPages }).__editPages = editPages;
+      Object.assign(window, { __backend: backend, __doc: doc });
       (window as unknown as { __exportWord?: (to: string) => Promise<void> }).__exportWord = (to) => backend.exportWord(doc, to);
     } else {
       instance.suspend();
@@ -413,6 +415,13 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
         }}
         onPrint={openPrint}
         onWord={() => void saveAsWord()}
+        editing={tool === "edit"}
+        onEdit={() => {
+          const starting = viewer.current?.getTool() !== "edit";
+          chooseTool("edit");
+          if (starting) callbacks.current.onNotice("Click any words to change them, or an empty spot to add words. Press Enter when done.");
+          viewer.current?.focus();
+        }}
       >
         <AnnotationTools
           tool={tool}

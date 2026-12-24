@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { FitMode } from "../lib/layout";
 import {
   IconDown,
+  IconEdit,
   IconMinus,
   IconPlus,
   IconPrint,
@@ -12,6 +13,10 @@ import {
 } from "./icons";
 
 interface Props {
+  /** True while the page's own words can be changed. */
+  editing: boolean;
+  /** Turn "Edit PDF" on or off. */
+  onEdit(): void;
   /** Save the document as a Word file. */
   onWord(): void;
   /** Folded away to leave more room for the page. */
@@ -134,6 +139,16 @@ export function Toolbar(props: Props) {
       </button>
       {props.children && <div className="tool-sep" />}
       {props.children}
+      <div className="tool-sep" />
+      <button
+        className={props.editing ? "tool edit-button active" : "tool edit-button"}
+        onClick={props.onEdit}
+        aria-pressed={props.editing}
+        title="Change, delete or add words in the PDF itself"
+      >
+        <IconEdit />
+        <span>Edit PDF</span>
+      </button>
       <div className="tool-spacer" />
       <button
         className="tool word-button"

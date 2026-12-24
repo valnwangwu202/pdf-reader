@@ -13,6 +13,8 @@ import {
   type DocInfo,
   type FieldChange,
   type FormField,
+  type TextEditResult,
+  type TextLine,
   type LinkInfo,
   type Rect,
   type SearchHit,
@@ -47,12 +49,14 @@ export interface ViewerCallbacks {
   onAnnotationSelect?(id: string | null, anchor: HTMLElement | null): void;
   /** The viewer switched tool by itself, e.g. back to selecting after placing a note. */
   onToolChange?(tool: Tool): void;
+  /** Something worth telling the person, such as a font that was swapped. */
+  onNotice?(message: string): void;
   onError?(error: unknown): void;
 }
 
 export type MarkupTool = "highlight" | "underline" | "strikeout" | "squiggly";
 export type DrawTool = "pen" | "line" | "arrow" | "rectangle" | "ellipse";
-export type Tool = "select" | MarkupTool | DrawTool | "note" | "text" | "sign";
+export type Tool = "select" | MarkupTool | DrawTool | "note" | "text" | "sign" | "edit";
 
 export interface ToolStyle {
   /** "#rrggbb" */
@@ -149,6 +153,8 @@ interface PageView {
   linksLoaded: boolean;
   /** Boxes to type in and tick, laid over the form controls drawn on the page. */
   fields: HTMLDivElement;
+  /** Outlines of the page's own text while "Edit PDF" is on. */
+  edit: HTMLDivElement;
 }
 
 /** How many tile renders may be waiting on the engine at once. */
@@ -402,6 +408,12 @@ export class Viewer {
     this.gesture = null;
     this.root.classList.toggle("drawing", DRAW_TOOLS.includes(tool) || tool === "note" || tool === "sign");
     this.root.classList.toggle("typing", tool === "text");
+    this.root.classList.toggle("editing", tool === "edit");
+    if (tool !== "edit") this.closeLineEditor(true);
+    for (const view of this.pages.values()) {
+      if (tool === "edit") this.loadEditLines(view);
+      else view.edit.replaceChildren();
+    }
     this.root.classList.toggle("marking", MARKUP_TOOLS.includes(tool));
     if (tool !== "select") this.selectAnnotation(null);
     for (const view of this.pages.values()) this.drawMarks(view);
@@ -649,9 +661,11 @@ export class Viewer {
     marks.setAttribute("preserveAspectRatio", "none");
     const fields = document.createElement("div");
     fields.className = "page-fields";
-    el.append(preview, overlay, marks, links, fields);
+    const edit = document.createElement("div");
+    edit.className = "page-edit";
+    el.append(preview, overlay, marks, links, fields, edit);
 
-    const view: PageView = { index, el, preview, layer: null, stale: null, overlay, marks, pending: [], links, linksLoaded: false, fields };
+    const view: PageView = { index, el, preview, layer: null, stale: null, overlay, marks, pending: [], links, linksLoaded: false, fields, edit };
     this.pages.set(index, view);
     this.placePage(view);
     this.content.appendChild(el);
@@ -678,6 +692,7 @@ export class Viewer {
         })
         .catch(() => undefined);
     }
+    if (this.tool === "edit") this.loadEditLines(view);
     if (this.store) {
       void this.store
         .load(index)
@@ -727,6 +742,7 @@ export class Viewer {
     this.drawOverlay(view);
     if (this.selectedId) this.placeAnchor();
     if (this.editor?.page === view.index) this.placeEditor();
+    if (this.lineEditor?.page === view.index) this.placeLineEditor();
     if (view.linksLoaded) {
       void this.loadLinks(view.index).then((links) => {
         if (this.pages.get(view.index) === view) this.drawLinks(view, links);
@@ -1010,7 +1026,7 @@ export class Viewer {
     if (event.button !== 0) return;
     // Clicks on the scrollbars land on the scroller itself; leave those alone.
     if (event.target === this.root) return;
-    if ((event.target as Element).closest?.(".annot-anchor, .text-editor")) return;
+    if ((event.target as Element).closest?.(".annot-anchor, .text-editor, .line-editor")) return;
     if (this.beginAnnotationGesture(event)) return;
     const point = this.pointAt(event.clientX, event.clientY);
     if (!point) {
@@ -1143,7 +1159,9 @@ export class Viewer {
   async flushForms(): Promise<void> {
     const active = document.activeElement;
     if (active instanceof HTMLElement && active.closest(".page-fields") && this.root.contains(active)) active.blur();
+    this.closeLineEditor(true);
     await this.formWork;
+    await this.editWork;
   }
 
   private drawFields(view: PageView, fields: FormField[]): void {
@@ -1276,7 +1294,8 @@ export class Viewer {
       return;
     }
     const start = { x: event.clientX, y: event.clientY, time: event.timeStamp };
-    if (this.tool !== "select" && !this.penSeen) {
+    // Editing text works by taps, so a finger stays free to move the page.
+    if (this.tool !== "select" && this.tool !== "edit" && !this.penSeen) {
       this.touch = { mode: "tool" };
       this.press(event);
     } else {
@@ -1416,6 +1435,283 @@ export class Viewer {
     };
   }
 
+  // ---- editing the page's own text ----------------------------------------------
+
+  private editLines = new Map<number, TextLine[]>();
+  private editWork: Promise<void> = Promise.resolve();
+  private fontList: Promise<string[]> | null = null;
+  private lineEditor: {
+    el: HTMLDivElement;
+    input: HTMLInputElement;
+    page: number;
+    /** The stretch being changed, or null when new words are being added. */
+    line: TextLine | null;
+    x: number;
+    baseline: number;
+    /** "" keeps the text's own font. */
+    font: string;
+    size: number;
+    bold: boolean;
+    italic: boolean;
+    color: string;
+  } | null = null;
+
+  private loadEditLines(view: PageView): void {
+    const page = view.index;
+    void this.backend
+      .textLines(this.doc.id, page)
+      .then((lines) => {
+        this.editLines.set(page, lines);
+        if (this.pages.get(page) === view && this.tool === "edit") this.drawEditLines(view, lines);
+      })
+      .catch((e) => this.callbacks.onError?.(e));
+  }
+
+  private drawEditLines(view: PageView, lines: TextLine[]): void {
+    const size = this.doc.pages[view.index]!;
+    view.edit.replaceChildren(
+      ...lines.map((line) => {
+        const el = document.createElement("div");
+        el.className = line.editable ? "edit-line" : "edit-line locked";
+        el.dataset.text = line.text;
+        el.title = line.editable ? "Click to change these words" : "This text cannot be changed here";
+        el.style.left = `${(line.rect.x / size.w) * 100}%`;
+        el.style.top = `${(line.rect.y / size.h) * 100}%`;
+        el.style.width = `${(line.rect.w / size.w) * 100}%`;
+        el.style.height = `${(line.rect.h / size.h) * 100}%`;
+        return el;
+      }),
+    );
+  }
+
+  /** Opens the words at a point for changing; on a bare spot, `add` starts new words there. */
+  private editAt(page: number, x: number, y: number, add: boolean): void {
+    const lines = this.editLines.get(page) ?? [];
+    const hit = lines.find((l) => x >= l.rect.x - 1 && x <= l.rect.x + l.rect.w + 1 && y >= l.rect.y - 1 && y <= l.rect.y + l.rect.h + 1);
+    if (hit && !hit.editable) {
+      this.callbacks.onNotice?.("This text cannot be changed here.");
+    } else if (hit) {
+      this.openLineEditor(page, hit, hit.rect.x, hit.baseline);
+    } else if (add) {
+      this.openLineEditor(page, null, x, y);
+    }
+  }
+
+  private openLineEditor(page: number, line: TextLine | null, x: number, baseline: number): void {
+    this.closeLineEditor(true);
+    const el = document.createElement("div");
+    el.className = "line-editor";
+    const bar = document.createElement("div");
+    bar.className = "line-editor-bar";
+    const font = document.createElement("select");
+    font.className = "edit-font";
+    font.title = "Font";
+    const size = document.createElement("input");
+    size.className = "edit-size";
+    size.type = "number";
+    size.min = "4";
+    size.max = "200";
+    size.step = "0.5";
+    size.title = "Size";
+    const toggle = (name: string, label: string, title: string) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `edit-${name}`;
+      b.textContent = label;
+      b.title = title;
+      return b;
+    };
+    const bold = toggle("bold", "B", "Bold");
+    const italic = toggle("italic", "I", "Italic");
+    const remove = toggle("delete", "Delete", "Delete these words");
+    const input = document.createElement("input");
+    input.className = "edit-input";
+    input.type = "text";
+    input.spellcheck = false;
+    input.value = line?.text ?? "";
+    bar.append(font, size, bold, italic);
+    if (line) bar.append(remove);
+    el.append(bar, input);
+
+    const remembered = Number(localStorage.getItem("editSize"));
+    const state = {
+      el,
+      input,
+      page,
+      line,
+      x,
+      baseline,
+      font: line ? "" : (localStorage.getItem("editFont") ?? ""),
+      size: line?.size ?? (remembered >= 4 && remembered <= 200 ? remembered : 11),
+      bold: line?.bold ?? false,
+      italic: line?.italic ?? false,
+      color: line?.color ?? "#000000",
+    };
+    this.lineEditor = state;
+    size.value = String(state.size);
+
+    const option = (value: string, label: string) => {
+      const o = document.createElement("option");
+      o.value = value;
+      o.textContent = label;
+      return o;
+    };
+    if (line) font.append(option("", `Document font (${line.font})`));
+    else if (state.font) font.append(option(state.font, state.font));
+    this.fontList ??= this.backend.fontFamilies();
+    void this.fontList
+      .then((families) => {
+        if (this.lineEditor !== state) return;
+        if (!line) {
+          // New words start in the font used last, or a plain everyday one.
+          if (!families.includes(state.font)) state.font = ["Arial", "Segoe UI", "Liberation Sans", "DejaVu Sans"].find((f) => families.includes(f)) ?? families[0] ?? "";
+          font.replaceChildren();
+        }
+        font.append(...families.map((f) => option(f, f)));
+        font.value = state.font;
+        look();
+      })
+      .catch(() => undefined);
+
+    const grow = () => {
+      input.style.width = "0";
+      input.style.width = `${input.scrollWidth + 14}px`;
+    };
+    const look = () => {
+      const family = state.font || line?.font || "sans-serif";
+      input.style.fontFamily = `"${family.replace(/"/g, "")}", sans-serif`;
+      input.style.fontWeight = state.bold ? "700" : "400";
+      input.style.fontStyle = state.italic ? "italic" : "normal";
+      input.style.color = state.color;
+      bold.classList.toggle("on", state.bold);
+      italic.classList.toggle("on", state.italic);
+      this.placeLineEditor();
+      grow();
+    };
+    font.addEventListener("change", () => {
+      state.font = font.value;
+      look();
+      input.focus();
+    });
+    size.addEventListener("input", () => {
+      const n = Number(size.value);
+      if (n >= 4 && n <= 200) {
+        state.size = n;
+        look();
+      }
+    });
+    bold.addEventListener("click", () => {
+      state.bold = !state.bold;
+      look();
+      input.focus();
+    });
+    italic.addEventListener("click", () => {
+      state.italic = !state.italic;
+      look();
+      input.focus();
+    });
+    remove.addEventListener("click", () => {
+      input.value = "";
+      this.closeLineEditor(true);
+    });
+    input.addEventListener("input", grow);
+    el.addEventListener("keydown", (event) => {
+      // Ctrl+S still reaches the app; everything else is typing.
+      if (!((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s")) event.stopPropagation();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        this.closeLineEditor(false);
+        this.focus();
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        this.closeLineEditor(true);
+        this.focus();
+      }
+    });
+    // Moving between the box and its font controls keeps it open; leaving both finishes.
+    el.addEventListener("focusout", (event) => {
+      if (this.lineEditor !== state) return;
+      const next = event.relatedTarget;
+      if (next instanceof Node && el.contains(next)) return;
+      this.closeLineEditor(true);
+    });
+    for (const type of ["pointerdown", "wheel", "dblclick"] as const) el.addEventListener(type, (event) => event.stopPropagation());
+    this.content.appendChild(el);
+    look();
+    requestAnimationFrame(() => {
+      if (this.lineEditor !== state) return;
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    });
+  }
+
+  private placeLineEditor(): void {
+    const e = this.lineEditor;
+    if (!e) return;
+    const box = this.box(e.page);
+    const s = Layout.scale(this.zoom);
+    // The box sits on the text's baseline; letters rise about four fifths of their size above it.
+    const height = e.size * 1.25;
+    e.el.style.left = `${box.left + e.x * s}px`;
+    e.el.style.top = `${box.top + (e.baseline - e.size * 0.96) * s}px`;
+    e.input.style.fontSize = `${e.size * s}px`;
+    e.input.style.height = `${height * s}px`;
+    e.input.style.lineHeight = `${height * s}px`;
+  }
+
+  /** Closes the box, making the change unless `keep` is false. */
+  private closeLineEditor(keep: boolean): void {
+    const e = this.lineEditor;
+    if (!e) return;
+    this.lineEditor = null;
+    const text = e.input.value.trim();
+    e.el.remove();
+    if (!keep) return;
+    const { page, line } = e;
+    let work: () => Promise<TextEditResult>;
+    if (line) {
+      const restyle = {
+        font: e.font || null,
+        size: e.size !== line.size ? e.size : null,
+        bold: e.bold !== line.bold ? e.bold : null,
+        italic: e.italic !== line.italic ? e.italic : null,
+      };
+      if (text === line.text && Object.values(restyle).every((v) => v === null)) return;
+      work = () => this.backend.editText(this.doc.id, page, { rect: line.rect, text, ...restyle });
+    } else {
+      if (text === "") return;
+      localStorage.setItem("editFont", e.font);
+      localStorage.setItem("editSize", String(e.size));
+      work = () => this.backend.addText(this.doc.id, page, { x: e.x, y: e.baseline, text, font: e.font, size: e.size, color: e.color, bold: e.bold, italic: e.italic });
+    }
+    this.editWork = this.editWork.then(async () => {
+      try {
+        const result = await work();
+        this.editLines.set(page, result.lines);
+        this.store?.markChanged();
+        // The words on the page changed: what was read for selecting and searching is stale.
+        this.text.delete(page);
+        this.textReady.delete(page);
+        this.refreshPage(page);
+        const view = this.pages.get(page);
+        if (view) {
+          if (this.tool === "edit") this.drawEditLines(view, result.lines);
+          void this.loadText(page).then(() => {
+            if (this.pages.get(page) === view) this.drawOverlay(view);
+          });
+        }
+        // The same family from this computer in place of the file's cut-down copy is no news.
+        const sameFamily = line !== null && result.substituted?.toLowerCase() === line.font.toLowerCase();
+        if (result.substituted && text !== "" && !sameFamily) {
+          const why = line && !e.font ? "The document's own font does not have all of those letters" : "That font could not be used";
+          this.callbacks.onNotice?.(`${why}, so the words were set in ${result.substituted}, the closest match on this computer.`);
+        }
+      } catch (error) {
+        this.callbacks.onError?.(error);
+      }
+    });
+  }
+
   // ---- typing text onto the page ------------------------------------------------
 
   /** Opens a box to type in, at a point on a page or over an existing text box. */
@@ -1509,6 +1805,17 @@ export class Viewer {
     const onPage = where.x >= 0 && where.y >= 0 && where.x <= size.w && where.y <= size.h;
     this.pressedId = null;
 
+    if (this.tool === "edit") {
+      event.preventDefault();
+      const busy = this.lineEditor !== null;
+      this.closeLineEditor(true);
+      if (!onPage) return true;
+      // Wait for the change just made: it can move the other words on its line.
+      this.editWork = this.editWork.then(() => {
+        if (this.tool === "edit") this.editAt(where.page, where.x, where.y, !busy);
+      });
+      return true;
+    }
     if (this.tool === "sign") {
       if (!onPage || !this.signature) return true;
       const strokes = placeSignature(this.signature, where.x, where.y, size.w, size.h);

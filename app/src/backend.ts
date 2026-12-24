@@ -202,6 +202,49 @@ export interface FormField {
 }
 
 /** A new answer for a form field. */
+/** A stretch of the page's own text, as offered for editing. */
+export interface TextLine {
+  rect: Rect;
+  /** Height of the line the letters stand on. */
+  baseline: number;
+  text: string;
+  font: string;
+  size: number;
+  bold: boolean;
+  italic: boolean;
+  color: string;
+  editable: boolean;
+}
+
+/** A change to one stretch; empty text deletes it. Unset choices keep the text's own look. */
+export interface TextEdit {
+  rect: Rect;
+  text: string;
+  font?: string | null;
+  size?: number | null;
+  color?: string | null;
+  bold?: boolean | null;
+  italic?: boolean | null;
+}
+
+export interface NewText {
+  x: number;
+  /** The baseline. */
+  y: number;
+  text: string;
+  font: string;
+  size: number;
+  color: string;
+  bold: boolean;
+  italic: boolean;
+}
+
+export interface TextEditResult {
+  lines: TextLine[];
+  /** The font used instead, when the text's own font could not draw the new words. */
+  substituted: string | null;
+}
+
 export type FieldChange = { type: "text"; value: string } | { type: "checked"; value: boolean } | { type: "select"; value: number[] };
 
 export interface Backend {
@@ -235,6 +278,10 @@ export interface Backend {
   /** Writes the document as an editable Word file (.docx). */
   exportWord(doc: DocInfo, path: string): Promise<void>;
   formFields(doc: number, page: number): Promise<FormField[]>;
+  textLines(doc: number, page: number): Promise<TextLine[]>;
+  editText(doc: number, page: number, edit: TextEdit): Promise<TextEditResult>;
+  addText(doc: number, page: number, text: NewText): Promise<TextEditResult>;
+  fontFamilies(): Promise<string[]>;
   /** Fills in one control; returns the page's controls as they are afterwards. */
   setFormField(doc: number, page: number, index: number, change: FieldChange): Promise<FormField[]>;
   /** Changes the pages; returns the document's new shape. Nothing is written until it is saved. */
@@ -271,6 +318,10 @@ export const backend: Backend = {
   saveDocument: (doc, path) => invoke("save_document", { doc, path: path ?? null }),
   exportWord: (doc, path) => invoke("export_word", { doc: doc.id, pageCount: doc.pageCount, title: doc.title ?? "", path }),
   formFields: (doc, page) => invoke("form_fields", { doc, page }),
+  textLines: (doc, page) => invoke("text_lines", { doc, page }),
+  editText: (doc, page, edit) => invoke("edit_text", { doc, page, edit }),
+  addText: (doc, page, text) => invoke("add_text", { doc, page, text }),
+  fontFamilies: () => invoke("font_families"),
   setFormField: (doc, page, index, change) => invoke("set_form_field", { doc, page, index, change }),
   editPages: (doc, edit) => invoke("edit_pages", { doc, edit }),
   extractPages: (doc, pages, path) => invoke("extract_pages", { doc, pages, path }),
