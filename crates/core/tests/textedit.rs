@@ -174,7 +174,7 @@ fn a_chosen_font_size_and_colour_are_applied() {
     let info = e.open(&copy_of("embedded-fonts.pdf", "style"), None).unwrap();
     let lines = e.text_lines(info.id, 0).unwrap();
     let line = lines.iter().find(|l| !l.bold && l.text.split_whitespace().count() >= 6).unwrap().clone();
-    let family = Engine::font_families().into_iter().find(|f| f.contains("Mono")).expect("a fixed-width font is installed");
+    let family = Engine::font_families().into_iter().find(|f| f.contains("Mono") || f.contains("Courier") || f == "Consolas").expect("a fixed-width font is installed");
     let request = TextEdit { font: Some(family.clone()), size: Some(line.size * 2.0), color: Some("#c00000".into()), bold: Some(true), ..edit(line.rect, "Big red words") };
     let result = e.edit_text(info.id, 0, request).unwrap();
     assert_eq!(result.substituted, None, "the font asked for was used");
