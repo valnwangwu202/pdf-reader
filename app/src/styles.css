@@ -1,36 +1,43 @@
 :root {
   color-scheme: light dark;
-  --bg: #f3f3f4;
+  /* Inkwell's colours: ink blue, paper white and a red for what matters. */
+  --ink: #1d3557;
+  --ink-deep: #14263f;
+  --red: #d7263d;
+  --bg: #f2f5f9;
   --surface: #ffffff;
-  --surface-2: #ececee;
-  --canvas: #d9dade;
-  --text: #1c1c1f;
-  --muted: #6a6a72;
-  --border: #d3d3d8;
-  --accent: #c8282d;
+  --surface-2: #e7ecf3;
+  --canvas: #d3dae4;
+  --text: #16202e;
+  --muted: #5f6b7c;
+  --border: #cdd6e2;
+  --accent: #1d3557;
   --accent-text: #ffffff;
-  --hover: rgba(0, 0, 0, 0.07);
-  --active: rgba(0, 0, 0, 0.12);
+  --accent-2: #d7263d;
+  --hover: rgba(29, 53, 87, 0.08);
+  --active: rgba(29, 53, 87, 0.15);
   --selection: rgba(30, 110, 230, 0.32);
   --hit: rgba(255, 200, 0, 0.42);
   --hit-current: rgba(255, 120, 0, 0.55);
-  --shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  --shadow: 0 1px 4px rgba(20, 38, 63, 0.3);
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   font-size: 13px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #202124;
-    --surface: #2a2b2f;
-    --surface-2: #33343a;
-    --canvas: #18181b;
-    --text: #ececef;
-    --muted: #a0a0aa;
-    --border: #3e3f46;
-    --accent: #e0484d;
-    --hover: rgba(255, 255, 255, 0.08);
-    --active: rgba(255, 255, 255, 0.15);
+    --bg: #131b27;
+    --surface: #1b2535;
+    --surface-2: #233044;
+    --canvas: #0d131c;
+    --text: #e8edf4;
+    --muted: #9aa7b9;
+    --border: #334258;
+    --accent: #8db4ea;
+    --accent-text: #0d131c;
+    --accent-2: #f0596c;
+    --hover: rgba(141, 180, 234, 0.1);
+    --active: rgba(141, 180, 234, 0.18);
     --shadow: 0 1px 5px rgba(0, 0, 0, 0.7);
   }
 }
@@ -118,7 +125,7 @@ select:focus-visible,
 .tab.active {
   background: var(--surface);
   color: var(--text);
-  box-shadow: 0 -1px 0 var(--border), 1px 0 0 var(--border), -1px 0 0 var(--border);
+  box-shadow: inset 0 2px 0 var(--accent-2), 0 -1px 0 var(--border), 1px 0 0 var(--border), -1px 0 0 var(--border);
   margin-bottom: -1px;
   height: 32px;
 }
@@ -290,7 +297,7 @@ select:focus-visible,
 
 .sidebar-tabs button.active {
   color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent-2);
 }
 
 .thumbs,
@@ -1116,7 +1123,7 @@ textarea.field {
 }
 
 .save-button.unsaved {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 
 .comments {
@@ -1831,4 +1838,179 @@ textarea.field {
 .home-logo {
   display: block;
   margin: 0 auto 6px;
+}
+
+/* ---- Home, in Inkwell's colours ---------------------------------------------- */
+
+.welcome.home {
+  padding: 28px 28px 36px;
+  align-items: stretch;
+  text-align: left;
+}
+.home > * {
+  width: min(1040px, 100%);
+  margin-left: auto;
+  margin-right: auto;
+}
+.home-hero {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 30px 34px;
+  border-radius: 18px;
+  overflow: hidden;
+  color: #fff;
+  background: linear-gradient(120deg, #14263f 0%, #1d3557 55%, #264a7a 100%);
+  box-shadow: 0 10px 30px rgba(20, 38, 63, 0.28);
+  flex: none;
+}
+/* A thin red line along the foot, and a faint fan of pages in the corner. */
+.home-hero::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: var(--red);
+}
+.home-fan {
+  position: absolute;
+  right: -30px;
+  bottom: -70px;
+  width: 330px;
+  height: 330px;
+  opacity: 0.13;
+  pointer-events: none;
+}
+.home-hero .home-logo {
+  margin: 0;
+  flex: none;
+  border-radius: 20px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 6px 18px rgba(0, 0, 0, 0.3);
+}
+.home-words {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+.home-hello {
+  margin: 0 0 2px !important;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.66) !important;
+}
+.welcome.home h1 {
+  margin: 0 0 4px;
+  font-size: 34px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.home-words p {
+  margin: 0 !important;
+  color: rgba(255, 255, 255, 0.8) !important;
+  font-size: 14px;
+}
+.home-hero .primary {
+  position: relative;
+  flex: none;
+  height: 42px;
+  padding: 0 22px;
+  border-radius: 10px;
+  font-size: 14px;
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+.home-hero .primary svg {
+  color: var(--red);
+}
+.home-hero .primary:hover:not(:disabled) {
+  filter: none;
+  transform: translateY(-1px);
+  box-shadow: 0 7px 18px rgba(0, 0, 0, 0.32);
+}
+.home .recent {
+  margin-top: 30px;
+}
+.home .recent h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 0 12px 2px;
+  font-size: 15px;
+  font-weight: 650;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+}
+.home .recent h2::before {
+  content: "";
+  width: 4px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--accent-2);
+}
+.home .tiles-note {
+  margin: -8px 0 12px 15px !important;
+}
+.home .tiles {
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 16px;
+}
+.home .tiles > .tile .recent-item {
+  padding: 0 0 10px;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(20, 38, 63, 0.08);
+  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+.home .tiles > .tile .recent-item:hover {
+  background: var(--surface);
+  transform: translateY(-3px);
+  border-color: var(--accent);
+  box-shadow: 0 10px 22px rgba(20, 38, 63, 0.18);
+}
+.home .tile-picture {
+  height: 168px;
+  grid-template: 168px / 100%;
+  margin-bottom: 8px;
+  border-radius: 0;
+  padding: 12px 14px 0;
+  background: linear-gradient(180deg, var(--surface-2), color-mix(in srgb, var(--surface-2) 60%, var(--surface)));
+}
+/* The first page shown as a sheet of paper standing in the tile. */
+.home .tile-picture img {
+  border-radius: 3px 3px 0 0;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(20, 38, 63, 0.25);
+}
+.home .tiles > .tile .recent-name,
+.home .tiles > .tile .recent-folder {
+  padding: 0 11px;
+}
+.home .tile-remove {
+  top: 7px;
+  right: 7px;
+}
+.home-empty {
+  margin-top: 34px !important;
+  padding: 34px;
+  border: 1.5px dashed var(--border);
+  border-radius: 14px;
+  text-align: center;
+  color: var(--muted);
+}
+@media (max-width: 640px) {
+  .home-hero {
+    flex-wrap: wrap;
+    padding: 22px;
+  }
+  .home-hero .home-logo {
+    width: 54px;
+    height: 54px;
+  }
 }

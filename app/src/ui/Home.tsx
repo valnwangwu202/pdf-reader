@@ -38,15 +38,22 @@ export function Home({ backend, recent, open, onOpen, onChoose, onRemove }: Prop
   const fresh = suggested.filter((path) => !recent.includes(path)).slice(0, 8);
   return (
     <div className="welcome home">
-      <img className="home-logo" src={logo} alt="" width={72} height={72} />
-      <h1>Inkwell</h1>
-      <p>Open a PDF to get started, or drop one anywhere on this window.</p>
-      <button className="primary" onClick={onChoose}>
-        <IconOpen /> Open a PDF
-      </button>
+      <header className="home-hero">
+        <Fan />
+        <img className="home-logo" src={logo} alt="" width={76} height={76} />
+        <div className="home-words">
+          <p className="home-hello">{greeting()}</p>
+          <h1>Inkwell</h1>
+          <p>Open a PDF to get started, or drop one anywhere on this window.</p>
+        </div>
+        <button className="primary" onClick={onChoose}>
+          <IconOpen /> Open a PDF
+        </button>
+      </header>
+      {recent.length === 0 && fresh.length === 0 && <p className="home-empty">The files you open will be kept here, ready to pick up where you left off.</p>}
       {recent.length > 0 && (
         <section className="recent">
-          <h2>Recent</h2>
+          <h2>Continue reading</h2>
           <div className="tiles">
             {recent.map((path) => (
               <Tile key={path} backend={backend} path={path} isOpen={open.includes(path)} onOpen={onOpen} onRemove={onRemove} />
@@ -56,7 +63,7 @@ export function Home({ backend, recent, open, onOpen, onChoose, onRemove }: Prop
       )}
       {fresh.length > 0 && (
         <section className="recent suggested">
-          <h2>Suggested</h2>
+          <h2>New on this computer</h2>
           <p className="tiles-note">The newest PDFs in your Downloads, Documents and Desktop.</p>
           <div className="tiles">
             {fresh.map((path) => (
@@ -66,6 +73,30 @@ export function Home({ backend, recent, open, onOpen, onChoose, onRemove }: Prop
         </section>
       )}
     </div>
+  );
+}
+
+function greeting(): string {
+  const hour = new Date().getHours();
+  return hour < 5 ? "Good evening" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+}
+
+/** The fan of pages from the logo, as a faint ornament. */
+function Fan() {
+  const blades = [14, 36, 54, 72, 90, 108, 126, 144, 166];
+  return (
+    <svg className="home-fan" viewBox="0 0 100 100" aria-hidden="true">
+      {blades.map((a) => {
+        const r = (a * Math.PI) / 180;
+        const len = 48;
+        const [tx, ty] = [50 - len * Math.cos(r), 84 - len * Math.sin(r)];
+        const bend = 0.3 * Math.abs(Math.cos(r)) + 0.06;
+        const [nx, ny] = [-(ty - 84), tx - 50];
+        const up = ny < 0 ? 1 : -1;
+        const [cx, cy] = [(50 + tx) / 2 + up * nx * bend, (84 + ty) / 2 + up * ny * bend];
+        return <path key={a} d={`M50 84Q${cx} ${cy} ${tx} ${ty}Q${cx} ${cy - 5} 50 78z`} fill="#fff" />;
+      })}
+    </svg>
   );
 }
 
