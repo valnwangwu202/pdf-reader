@@ -176,7 +176,7 @@ pub struct Annotation {
     /// Stable for as long as the annotation exists, including across saves.
     pub id: String,
     /// Bounding box in view space.
-    pub rect: Rect,
+    pub bounds: Rect,
     /// When it was last changed, as written in the file (for example "D:20260131120000Z").
     pub modified: String,
     #[serde(flatten)]

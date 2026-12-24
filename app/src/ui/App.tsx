@@ -7,11 +7,22 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { backend, describeError, isEngineError, type DocInfo } from "../backend";
 import { addRecentFile, fileName, folderName, recentFiles, removeRecentFile } from "../lib/storage";
 import { DocumentTab } from "./DocumentTab";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { IconClose, IconOpen, IconPlus } from "./icons";
 
 interface Tab {
   key: number;
   doc: DocInfo;
+  /** Where the document lives on disk now (it moves after "Save As"). */
+  path: string;
+  dirty: boolean;
+}
+
+/** A question put to the reader before closing something with unsaved changes. */
+interface CloseRequest {
+  key: number;
+  name: string;
+  resolve(answer: "save" | "discard" | "cancel"): void;
 }
 
 interface PasswordRequest {
@@ -30,6 +41,8 @@ export function App() {
   const [dropping, setDropping] = useState(false);
   const tabsRef = useRef<Tab[]>([]);
   tabsRef.current = tabs;
+  const [closing, setClosing] = useState<CloseRequest | null>(null);
+  const savers = useRef(new Map<number, () => Promise<boolean>>());
 
   const showNotice = useCallback((message: string) => {
     setNotice(message);
@@ -43,7 +56,7 @@ export function App() {
 
   const openPath = useCallback(
     async (path: string, withPassword?: string) => {
-      const existing = tabsRef.current.find((t) => t.doc.path === path);
+      const existing = tabsRef.current.find((t) => t.path === path);
       if (existing) {
         setActiveKey(existing.key);
         return;
@@ -51,13 +64,13 @@ export function App() {
       try {
         const doc = await backend.openDocument(path, withPassword);
         // The engine reports the path it actually opened; use that for de-duplication.
-        const already = tabsRef.current.find((t) => t.doc.path === doc.path);
+        const already = tabsRef.current.find((t) => t.path === doc.path);
         if (already) {
           void backend.closeDocument(doc.id);
           setActiveKey(already.key);
           return;
         }
-        const tab = { key: nextKey++, doc };
+        const tab: Tab = { key: nextKey++, doc, path: doc.path, dirty: false };
         setTabs((old) => [...old, tab]);
         setActiveKey(tab.key);
         setRecent(addRecentFile(doc.path));
@@ -81,17 +94,63 @@ export function App() {
     for (const path of paths) await openPath(path);
   }, [openPath]);
 
-  const closeTab = useCallback((key: number) => {
+  const removeTab = useCallback((key: number) => {
     const list = tabsRef.current;
     const index = list.findIndex((t) => t.key === key);
     if (index < 0) return;
     const tab = list[index]!;
     const rest = list.filter((t) => t.key !== key);
+    tabsRef.current = rest;
     setTabs(rest);
     setActiveKey((current) => (current === key ? (rest[Math.min(index, rest.length - 1)]?.key ?? null) : current));
     // Give the tab a moment to unmount and cancel its work before the document goes away.
     window.setTimeout(() => void backend.closeDocument(tab.doc.id).catch(() => undefined), 200);
   }, []);
+
+  /** Checks for unsaved changes first. Resolves to false if the reader chose to keep the tab open. */
+  const settleTab = useCallback(async (key: number): Promise<boolean> => {
+    const tab = tabsRef.current.find((t) => t.key === key);
+    if (!tab) return true;
+    if (!tab.dirty) return true;
+    setActiveKey(key);
+    const answer = await new Promise<"save" | "discard" | "cancel">((resolve) => setClosing({ key, name: fileName(tab.path), resolve }));
+    setClosing(null);
+    if (answer === "cancel") return false;
+    if (answer === "save") return (await savers.current.get(key)?.()) ?? false;
+    return true;
+  }, []);
+
+  const closeTab = useCallback(
+    async (key: number) => {
+      if (await settleTab(key)) removeTab(key);
+    },
+    [settleTab, removeTab],
+  );
+
+  // Closing the window asks about each document with unsaved changes.
+  useEffect(() => {
+    const appWindow = getCurrentWindow();
+    let busy = false;
+    const unlisten = appWindow.onCloseRequested(async (event) => {
+      if (!tabsRef.current.some((t) => t.dirty)) return;
+      event.preventDefault();
+      if (busy) return;
+      busy = true;
+      try {
+        for (const tab of [...tabsRef.current]) {
+          if (!(await settleTab(tab.key))) return;
+          // Saved or discarded: it no longer holds the window open.
+          tabsRef.current = tabsRef.current.map((t) => (t.key === tab.key ? { ...t, dirty: false } : t));
+        }
+        await appWindow.destroy();
+      } finally {
+        busy = false;
+      }
+    });
+    return () => {
+      void unlisten.then((off) => off());
+    };
+  }, [settleTab]);
 
   const confirmOpenUrl = useCallback(
     async (url: string) => {
@@ -146,7 +205,7 @@ export function App() {
   const active = tabs.find((t) => t.key === activeKey) ?? null;
 
   useEffect(() => {
-    const title = active ? `${active.doc.title || fileName(active.doc.path)} - PDF Reader` : "PDF Reader";
+    const title = active ? `${active.doc.title || fileName(active.path)} - PDF Reader` : "PDF Reader";
     document.title = title;
     void getCurrentWindow().setTitle(title).catch(() => undefined);
   }, [active]);
@@ -161,7 +220,7 @@ export function App() {
         void chooseFiles();
       } else if (mod && key === "w") {
         event.preventDefault();
-        if (activeKey !== null) closeTab(activeKey);
+        if (activeKey !== null) void closeTab(activeKey);
       } else if (mod && key === "tab") {
         event.preventDefault();
         const list = tabsRef.current;
@@ -184,17 +243,18 @@ export function App() {
             role="tab"
             aria-selected={tab.key === activeKey}
             className={tab.key === activeKey ? "tab active" : "tab"}
-            title={tab.doc.path}
+            title={tab.dirty ? `${tab.path} (unsaved changes)` : tab.path}
             onClick={() => setActiveKey(tab.key)}
-            onAuxClick={(e) => e.button === 1 && closeTab(tab.key)}
+            onAuxClick={(e) => e.button === 1 && void closeTab(tab.key)}
           >
-            <span className="tab-title">{fileName(tab.doc.path)}</span>
+            {tab.dirty && <span className="tab-dirty" aria-label="Unsaved changes" />}
+            <span className="tab-title">{fileName(tab.path)}</span>
             <button
               className="tab-close"
-              aria-label={`Close ${fileName(tab.doc.path)}`}
+              aria-label={`Close ${fileName(tab.path)}`}
               onClick={(e) => {
                 e.stopPropagation();
-                closeTab(tab.key);
+                void closeTab(tab.key);
               }}
             >
               <IconClose />
@@ -208,14 +268,25 @@ export function App() {
 
       <div className="stage">
         {tabs.map((tab) => (
-          <DocumentTab
-            key={tab.key}
-            doc={tab.doc}
-            backend={backend}
-            active={tab.key === activeKey}
-            onOpenUrl={(url) => void confirmOpenUrl(url)}
-            onNotice={showNotice}
-          />
+          <ErrorBoundary key={tab.key}>
+            <DocumentTab
+              doc={tab.doc}
+              backend={backend}
+              active={tab.key === activeKey}
+              path={tab.path}
+              onOpenUrl={(url) => void confirmOpenUrl(url)}
+              onNotice={showNotice}
+              onDirtyChange={(dirty) => setTabs((old) => old.map((t) => (t.key === tab.key && t.dirty !== dirty ? { ...t, dirty } : t)))}
+              onSaved={(info) => {
+                setTabs((old) => old.map((t) => (t.key === tab.key ? { ...t, path: info.path } : t)));
+                setRecent(addRecentFile(info.path));
+              }}
+              registerSave={(save) => {
+                if (save) savers.current.set(tab.key, save);
+                else savers.current.delete(tab.key);
+              }}
+            />
+          </ErrorBoundary>
         ))}
         {tabs.length === 0 && (
           <div className="welcome">
@@ -243,6 +314,27 @@ export function App() {
       {notice && (
         <div className="notice" role="status" onClick={() => setNotice(null)}>
           {notice}
+        </div>
+      )}
+      {closing && (
+        <div className="modal-backdrop" onKeyDown={(e) => e.key === "Escape" && closing.resolve("cancel")}>
+          <div className="modal unsaved-dialog" role="alertdialog" aria-label="Unsaved changes">
+            <h2>Save your changes?</h2>
+            <p>
+              <strong>{closing.name}</strong> has changes that have not been saved.
+            </p>
+            <div className="modal-actions">
+              <button type="button" className="discard" onClick={() => closing.resolve("discard")}>
+                Don't save
+              </button>
+              <button type="button" onClick={() => closing.resolve("cancel")}>
+                Cancel
+              </button>
+              <button type="button" className="primary" autoFocus onClick={() => closing.resolve("save")}>
+                Save
+              </button>
+            </div>
+          </div>
         </div>
       )}
       {password && (

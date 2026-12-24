@@ -198,7 +198,7 @@ fn read(annot: &Annot, geometry: &PageGeometry) -> Option<Annotation> {
     let rect = geometry.rect_to_view(&annot.rect());
     Some(Annotation {
         id,
-        rect,
+        bounds: rect,
         modified: annot.string("M"),
         draft: AnnotationDraft {
             kind,

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use pdf_core::{
-    CancelToken, DocId, DocInfo, Error, LinkInfo, OutlineItem, PageText, Priority, SearchHit, SearchOptions,
-    TileRequest,
+    Annotation, AnnotationDraft, CancelToken, DocId, DocInfo, Error, LinkInfo, OutlineItem, PageText, Priority, SearchHit,
+    SearchOptions, TileRequest,
 };
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
@@ -108,6 +108,50 @@ pub async fn view_y(state: State<'_, AppState>, doc: DocId, page: u32, user_y: f
 pub async fn page_label(state: State<'_, AppState>, doc: DocId, page: u32) -> CmdResult<Option<String>> {
     let engine = state.engine.clone();
     blocking(move || engine.page_label(doc, page)).await
+}
+
+#[tauri::command]
+pub async fn annotations(state: State<'_, AppState>, doc: DocId, page: u32) -> CmdResult<Vec<Annotation>> {
+    let engine = state.engine.clone();
+    blocking(move || engine.annotations(doc, page)).await
+}
+
+/// Adds an annotation; with `id`, restores a removed one under its old id.
+#[tauri::command]
+pub async fn add_annotation(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+    draft: AnnotationDraft,
+    id: Option<String>,
+) -> CmdResult<Annotation> {
+    let engine = state.engine.clone();
+    blocking(move || engine.add_annotation(doc, page, draft, id)).await
+}
+
+#[tauri::command]
+pub async fn remove_annotation(state: State<'_, AppState>, doc: DocId, page: u32, id: String) -> CmdResult<()> {
+    let engine = state.engine.clone();
+    blocking(move || engine.remove_annotation(doc, page, &id)).await
+}
+
+#[tauri::command]
+pub async fn set_annotation_contents(
+    state: State<'_, AppState>,
+    doc: DocId,
+    page: u32,
+    id: String,
+    contents: String,
+) -> CmdResult<Annotation> {
+    let engine = state.engine.clone();
+    blocking(move || engine.set_annotation_contents(doc, page, &id, &contents)).await
+}
+
+/// Saves the document over its own file, or to `path` for "Save As".
+#[tauri::command]
+pub async fn save_document(state: State<'_, AppState>, doc: DocId, path: Option<String>) -> CmdResult<DocInfo> {
+    let engine = state.engine.clone();
+    blocking(move || engine.save(doc, path.map(Into::into))).await
 }
 
 #[derive(Clone, Serialize)]

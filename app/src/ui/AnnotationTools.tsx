@@ -1,0 +1,130 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { COLORS, WIDTHS } from "../annotations/palette";
+import type { Tool, ToolStyle } from "../viewer/Viewer";
+import {
+  IconArrow,
+  IconCursor,
+  IconEllipse,
+  IconHighlight,
+  IconLine,
+  IconNote,
+  IconPen,
+  IconRect,
+  IconRedo,
+  IconSave,
+  IconStrike,
+  IconUnderline,
+  IconUndo,
+} from "./icons";
+
+interface Props {
+  tool: Tool;
+  /** The colour and width the current tool will use; null for the select tool. */
+  style: ToolStyle | null;
+  /** Whether the current tool has a line width to choose. */
+  hasWidth: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  dirty: boolean;
+  onTool(tool: Tool): void;
+  onStyle(style: ToolStyle): void;
+  onUndo(): void;
+  onRedo(): void;
+  onSave(): void;
+}
+
+const TOOLS: { tool: Tool; title: string; icon: ReactNode }[] = [
+  { tool: "select", title: "Select text and annotations (Esc)", icon: <IconCursor /> },
+  { tool: "highlight", title: "Highlight text", icon: <IconHighlight /> },
+  { tool: "underline", title: "Underline text", icon: <IconUnderline /> },
+  { tool: "strikeout", title: "Strike through text", icon: <IconStrike /> },
+  { tool: "note", title: "Add a note", icon: <IconNote /> },
+  { tool: "pen", title: "Draw freehand", icon: <IconPen /> },
+  { tool: "line", title: "Draw a line", icon: <IconLine /> },
+  { tool: "arrow", title: "Draw an arrow", icon: <IconArrow /> },
+  { tool: "rectangle", title: "Draw a rectangle", icon: <IconRect /> },
+  { tool: "ellipse", title: "Draw an ellipse", icon: <IconEllipse /> },
+];
+
+export function AnnotationTools(props: Props) {
+  const { tool, style } = props;
+  const [open, setOpen] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
+
+  // Close the colour menu when clicking anywhere else.
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: PointerEvent) => {
+      if (!menu.current?.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    return () => window.removeEventListener("pointerdown", onDown, true);
+  }, [open]);
+
+  return (
+    <div className="annot-tools" role="toolbar" aria-label="Annotation tools">
+      {TOOLS.map((t) => (
+        <button
+          key={t.tool}
+          className={tool === t.tool ? "tool active" : "tool"}
+          data-tool={t.tool}
+          aria-pressed={tool === t.tool}
+          title={t.title}
+          onClick={() => props.onTool(t.tool)}
+        >
+          {t.icon}
+        </button>
+      ))}
+      <div className="style-menu" ref={menu}>
+        <button className="tool style-button" disabled={!style} title="Colour and thickness" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          <span className="swatch" style={{ background: style?.color ?? "transparent" }} />
+        </button>
+        {open && style && (
+          <div className="style-popover">
+            <div className="swatches">
+              {COLORS.map((c) => (
+                <button
+                  key={c.value}
+                  className={c.value === style.color ? "swatch-button current" : "swatch-button"}
+                  title={c.name}
+                  aria-label={c.name}
+                  onClick={() => {
+                    props.onStyle({ ...style, color: c.value });
+                    setOpen(false);
+                  }}
+                >
+                  <span className="swatch" style={{ background: c.value }} />
+                </button>
+              ))}
+            </div>
+            {props.hasWidth && (
+              <div className="widths">
+                {WIDTHS.map((w) => (
+                  <button
+                    key={w}
+                    className={w === style.width ? "width-button current" : "width-button"}
+                    title={`${w} pt`}
+                    aria-label={`Thickness ${w} points`}
+                    onClick={() => props.onStyle({ ...style, width: w })}
+                  >
+                    <span style={{ height: Math.max(1, w), background: "currentColor" }} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="tool-sep" />
+      <button className="tool undo-button" onClick={props.onUndo} disabled={!props.canUndo} title="Undo (Ctrl+Z)">
+        <IconUndo />
+      </button>
+      <button className="tool redo-button" onClick={props.onRedo} disabled={!props.canRedo} title="Redo (Ctrl+Y)">
+        <IconRedo />
+      </button>
+      <button className={props.dirty ? "tool save-button unsaved" : "tool save-button"} onClick={props.onSave} disabled={!props.dirty} title="Save (Ctrl+S)">
+        <IconSave />
+      </button>
+    </div>
+  );
+}

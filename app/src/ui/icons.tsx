@@ -73,3 +73,80 @@ export const IconChevron = ({ open }: { open: boolean }) => (
     <path d={open ? "M6 9l6 6 6-6" : "M9 6l6 6-6 6"} />
   </svg>
 );
+
+export const IconCursor = () => (
+  <Icon>
+    <path d="M6 4l11 7.5-4.8 1.2L15 18l-2.2 1-2.8-5.3L6.5 17z" />
+  </Icon>
+);
+export const IconHighlight = () => (
+  <Icon>
+    <path d="M14.5 4.5l5 5L11 18H6v-5z" />
+    <path d="M4 21h16" />
+  </Icon>
+);
+export const IconUnderline = () => (
+  <Icon>
+    <path d="M7 4v7a5 5 0 0 0 10 0V4M5 20h14" />
+  </Icon>
+);
+export const IconStrike = () => (
+  <Icon>
+    <path d="M16.5 7.5C16 5.5 14.3 4.5 12 4.5c-2.6 0-4.5 1.3-4.5 3.5 0 1.6 1 2.5 2.5 3.200M7 16.500c.6 2 2.4 3 5 3 2.8 0 4.8-1.4 4.8-3.7 0-.8-.2-1.4-.6-1.900M4 12h16" />
+  </Icon>
+);
+export const IconNote = () => (
+  <Icon>
+    <path d="M5 5h14v10l-4 4H5z" />
+    <path d="M15 19v-4h4M8 9h8M8 12.500h5" />
+  </Icon>
+);
+export const IconPen = () => (
+  <Icon>
+    <path d="M4 20l1.2-4.500L16.5 4.200a1.7 1.7 0 0 1 2.4 0l.9.900a1.7 1.7 0 0 1 0 2.400L8.5 18.800z" />
+    <path d="M14.5 6.200l3.3 3.3" />
+  </Icon>
+);
+export const IconLine = () => (
+  <Icon>
+    <path d="M5 19L19 5" />
+  </Icon>
+);
+export const IconArrow = () => (
+  <Icon>
+    <path d="M5 19L19 5M10 5h9v9" />
+  </Icon>
+);
+export const IconRect = () => (
+  <Icon>
+    <rect x="4" y="6" width="16" height="12" rx="1" />
+  </Icon>
+);
+export const IconEllipse = () => (
+  <Icon>
+    <ellipse cx="12" cy="12" rx="8.5" ry="6" />
+  </Icon>
+);
+export const IconUndo = () => (
+  <Icon>
+    <path d="M8 6L4 10l4 4" />
+    <path d="M4 10h10a5 5 0 0 1 0 10h-3" />
+  </Icon>
+);
+export const IconRedo = () => (
+  <Icon>
+    <path d="M16 6l4 4-4 4" />
+    <path d="M20 10H10a5 5 0 0 0 0 10h3" />
+  </Icon>
+);
+export const IconSave = () => (
+  <Icon>
+    <path d="M5 4h11l3 3v13H5z" />
+    <path d="M8 4v5h7V4M8 20v-6h8v6" />
+  </Icon>
+);
+export const IconTrash = () => (
+  <Icon>
+    <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
+  </Icon>
+);

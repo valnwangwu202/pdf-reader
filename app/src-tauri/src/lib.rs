@@ -56,6 +56,11 @@ pub fn run() {
             commands::view_y,
             commands::page_label,
             commands::search,
+            commands::annotations,
+            commands::add_annotation,
+            commands::remove_annotation,
+            commands::set_annotation_contents,
+            commands::save_document,
         ])
         .run(tauri::generate_context!())
         .expect("the application failed to start");

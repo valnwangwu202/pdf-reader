@@ -1,6 +1,19 @@
 // The scrolling page view. Written against the DOM directly rather than as React
 // components because it redraws on every scroll frame and manages its own canvases.
-import { newTicket, type Backend, type DocInfo, type LinkInfo, type Rect, type SearchHit } from "../backend";
+import { annotationAt, arrowStrokes, clampRect, simplifyStroke } from "../annotations/shapes";
+import type { AnnotationStore } from "../annotations/store";
+import {
+  draftOf,
+  newTicket,
+  type Annotation,
+  type AnnotationDraft,
+  type AnnotationKind,
+  type Backend,
+  type DocInfo,
+  type LinkInfo,
+  type Rect,
+  type SearchHit,
+} from "../backend";
 import { clampZoom, Layout, nextZoomStep, type FitMode, type PageBox } from "../lib/layout";
 import { Lru } from "../lib/lru";
 import {
@@ -27,7 +40,32 @@ export interface ViewerCallbacks {
   onViewChange(state: ViewState): void;
   onSelectionChange(hasSelection: boolean): void;
   onOpenUrl(url: string): void;
+  /** An annotation was picked (or none). `anchor` sits just below it, for a popup. */
+  onAnnotationSelect?(id: string | null, anchor: HTMLElement | null): void;
+  /** The viewer switched tool by itself, e.g. back to selecting after placing a note. */
+  onToolChange?(tool: Tool): void;
+  onError?(error: unknown): void;
 }
+
+export type MarkupTool = "highlight" | "underline" | "strikeout" | "squiggly";
+export type DrawTool = "pen" | "line" | "arrow" | "rectangle" | "ellipse";
+export type Tool = "select" | MarkupTool | DrawTool | "note";
+
+export interface ToolStyle {
+  /** "#rrggbb" */
+  color: string;
+  /** Line width in points, for the pen and shapes. */
+  width: number;
+}
+
+const MARKUP_TOOLS: readonly string[] = ["highlight", "underline", "strikeout", "squiggly"];
+const DRAW_TOOLS: readonly string[] = ["pen", "line", "arrow", "rectangle", "ellipse"];
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** What the pointer is in the middle of doing with an annotation tool. */
+type Gesture =
+  | { type: "draw"; tool: DrawTool; page: number; points: number[] }
+  | { type: "move"; page: number; annotation: Annotation; fromX: number; fromY: number; dx: number; dy: number; moved: boolean };
 
 export interface ViewerOptions {
   zoom?: number;
@@ -68,6 +106,10 @@ interface PageView {
   layer: TileLayer | null;
   stale: TileLayer | null;
   overlay: HTMLDivElement;
+  /** Vector layer for annotation outlines and shapes being drawn; its units are points. */
+  marks: SVGSVGElement;
+  /** Shapes left on screen until the page has been redrawn with the real annotation. */
+  pending: SVGElement[];
   links: HTMLDivElement;
   linksLoaded: boolean;
 }
@@ -108,6 +150,16 @@ export class Viewer {
   private hits = new Map<number, SearchHit[]>();
   private currentHit: SearchHit | null = null;
 
+  private store: AnnotationStore | null = null;
+  private stopStore: (() => void) | null = null;
+  private tool: Tool = "select";
+  private style: ToolStyle = { color: "#ffeb3c", width: 2 };
+  private gesture: Gesture | null = null;
+  private selectedId: string | null = null;
+  /** The annotation under the pointer when it went down, picked on release if nothing was dragged. */
+  private pressedId: string | null = null;
+  private readonly popupAnchor: HTMLDivElement;
+
   constructor(
     host: HTMLElement,
     private readonly doc: DocInfo,
@@ -126,6 +178,8 @@ export class Viewer {
     this.content = document.createElement("div");
     this.content.className = "viewer-content";
     this.root.appendChild(this.content);
+    this.popupAnchor = document.createElement("div");
+    this.popupAnchor.className = "annot-anchor";
     host.appendChild(this.root);
 
     this.root.addEventListener("scroll", this.onScroll, { passive: true });
@@ -150,6 +204,7 @@ export class Viewer {
 
   destroy(): void {
     this.destroyed = true;
+    this.stopStore?.();
     cancelAnimationFrame(this.frame);
     clearTimeout(this.settleTimer);
     clearInterval(this.autoScrollTimer);
@@ -275,6 +330,101 @@ export class Viewer {
       parts.push(plainText(text, from, to));
     }
     return parts.join("\n");
+  }
+
+  // ---- annotations: public API --------------------------------------------------
+
+  attachAnnotations(store: AnnotationStore): void {
+    this.stopStore?.();
+    this.store = store;
+    this.stopStore = store.onPageChanged((page) => this.refreshPage(page));
+    for (const view of this.pages.values()) void store.load(view.index).catch(() => undefined);
+  }
+
+  getTool(): Tool {
+    return this.tool;
+  }
+
+  setTool(tool: Tool): void {
+    if (this.tool === tool) return;
+    this.tool = tool;
+    this.gesture = null;
+    this.root.classList.toggle("drawing", DRAW_TOOLS.includes(tool) || tool === "note");
+    this.root.classList.toggle("marking", MARKUP_TOOLS.includes(tool));
+    if (tool !== "select") this.selectAnnotation(null);
+    for (const view of this.pages.values()) this.drawMarks(view);
+  }
+
+  setStyle(style: ToolStyle): void {
+    this.style = style;
+  }
+
+  /** Turns the selected text into highlights (or underlines, ...), one per page. */
+  async markSelection(kind: MarkupTool): Promise<number> {
+    if (!this.store || !this.selection || !this.hasSelection()) return 0;
+    const [start, end] = ordered(this.selection.anchor, this.selection.focus);
+    let made = 0;
+    for (let page = start.page; page <= end.page; page++) {
+      const text = await this.loadText(page);
+      const from = page === start.page ? start.index : 0;
+      const to = page === end.page ? end.index : text.chars.length;
+      const quads = rangeRects(text, from, to).filter((r) => r.w > 0 && r.h > 0);
+      if (quads.length === 0) continue;
+      const contents = "";
+      await this.store.add(page, { ...this.blankDraft(kind), quads, contents });
+      made++;
+    }
+    this.clearSelection();
+    return made;
+  }
+
+  selectedAnnotation(): string | null {
+    return this.selectedId;
+  }
+
+  /** Picks an annotation, optionally scrolling to it. Pass null to pick nothing. */
+  selectAnnotation(id: string | null, reveal = false): void {
+    const found = id && this.store ? this.store.find(id) : null;
+    const next = found ? id : null;
+    if (reveal && found) this.revealRect(found.page, found.annotation.bounds);
+    if (next === this.selectedId && !reveal) {
+      this.placeAnchor();
+      return;
+    }
+    this.selectedId = next;
+    for (const view of this.pages.values()) this.drawMarks(view);
+    this.placeAnchor();
+    this.callbacks.onAnnotationSelect?.(next, next ? this.popupAnchor : null);
+  }
+
+  /** Redraws a page whose contents changed (an annotation was added or removed). */
+  refreshPage(page: number): void {
+    this.previews.invalidate(page);
+    const view = this.pages.get(page);
+    if (!view) return;
+    if (view.layer) {
+      const hasPixels = [...view.layer.tiles.values()].some((t) => t.loaded);
+      if (hasPixels && !view.stale) {
+        this.cancelPending(view.layer);
+        view.stale = view.layer;
+        view.stale.el.classList.add("stale");
+      } else {
+        this.dropLayer(view.layer);
+      }
+      view.layer = null;
+    }
+    void this.previews.get(page, false).then((image) => {
+      if (this.pages.get(page) !== view) return;
+      view.preview.width = image.width;
+      view.preview.height = image.height;
+      view.preview.getContext("2d")!.drawImage(image, 0, 0);
+    });
+    if (!view.stale) this.clearPending(view);
+    // The selected annotation may have moved or gone.
+    if (this.selectedId && !this.store?.find(this.selectedId)) this.selectAnnotation(null);
+    this.drawMarks(view);
+    this.placeAnchor();
+    this.schedule();
   }
 
   // ---- layout and scrolling -----------------------------------------------------
@@ -435,9 +585,14 @@ export class Viewer {
     overlay.className = "page-overlay";
     const links = document.createElement("div");
     links.className = "page-links";
-    el.append(preview, overlay, links);
+    const marks = document.createElementNS(SVG_NS, "svg");
+    marks.setAttribute("class", "page-marks");
+    const size = this.doc.pages[index]!;
+    marks.setAttribute("viewBox", `0 0 ${size.w} ${size.h}`);
+    marks.setAttribute("preserveAspectRatio", "none");
+    el.append(preview, overlay, marks, links);
 
-    const view: PageView = { index, el, preview, layer: null, stale: null, overlay, links, linksLoaded: false };
+    const view: PageView = { index, el, preview, layer: null, stale: null, overlay, marks, pending: [], links, linksLoaded: false };
     this.pages.set(index, view);
     this.placePage(view);
     this.content.appendChild(el);
@@ -456,6 +611,14 @@ export class Viewer {
       if (this.pages.get(index) === view) this.drawLinks(view, links);
     });
     this.drawOverlay(view);
+    if (this.store) {
+      void this.store
+        .load(index)
+        .then(() => {
+          if (this.pages.get(index) === view) this.drawMarks(view);
+        })
+        .catch(() => undefined);
+    }
   }
 
   private unmountPage(index: number): void {
@@ -493,6 +656,7 @@ export class Viewer {
       view.stale.el.style.transform = `scale(${box.width / view.stale.cssWidth})`;
     }
     this.drawOverlay(view);
+    if (this.selectedId) this.placeAnchor();
     if (view.linksLoaded) {
       void this.loadLinks(view.index).then((links) => {
         if (this.pages.get(view.index) === view) this.drawLinks(view, links);
@@ -577,6 +741,7 @@ export class Viewer {
         if (view.stale) {
           this.dropLayer(view.stale);
           view.stale = null;
+          this.clearPending(view);
         }
         continue;
       }
@@ -670,6 +835,7 @@ export class Viewer {
     if (needed.every((spec) => view.layer!.tiles.get(tileKey(spec))?.loaded)) {
       this.dropLayer(view.stale);
       view.stale = null;
+      this.clearPending(view);
     }
   }
 
@@ -767,6 +933,8 @@ export class Viewer {
     if (event.button !== 0) return;
     // Clicks on the scrollbars land on the scroller itself; leave those alone.
     if (event.target === this.root) return;
+    if ((event.target as Element).closest?.(".annot-anchor")) return;
+    if (this.beginAnnotationGesture(event)) return;
     const point = this.pointAt(event.clientX, event.clientY);
     if (!point) {
       this.clearSelection();
@@ -798,6 +966,10 @@ export class Viewer {
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {
+    if (this.gesture) {
+      this.continueAnnotationGesture(event);
+      return;
+    }
     if (!this.dragging) {
       // Show a text cursor over text.
       const where = this.locate(event.clientX, event.clientY);
@@ -844,12 +1016,277 @@ export class Viewer {
   };
 
   private readonly onPointerUp = (event: PointerEvent): void => {
+    if (this.gesture) {
+      if (this.root.hasPointerCapture(event.pointerId)) this.root.releasePointerCapture(event.pointerId);
+      this.finishAnnotationGesture(event.type === "pointercancel");
+      return;
+    }
     if (!this.dragging) return;
     this.dragging = null;
     clearInterval(this.autoScrollTimer);
     if (this.root.hasPointerCapture(event.pointerId)) this.root.releasePointerCapture(event.pointerId);
     this.selectionChanged();
+
+    if (MARKUP_TOOLS.includes(this.tool)) {
+      if (this.hasSelection()) void this.markSelection(this.tool as MarkupTool).catch((e) => this.callbacks.onError?.(e));
+    } else if (!this.hasSelection()) {
+      // A plain click: pick the annotation under it, or let go of the current one.
+      this.selectAnnotation(this.pressedId);
+    }
+    this.pressedId = null;
   };
+
+  // ---- annotation tools ---------------------------------------------------------
+
+  private blankDraft(kind: AnnotationKind): AnnotationDraft {
+    return {
+      kind,
+      quads: [],
+      strokes: [],
+      rect: null,
+      color: this.style.color,
+      fill: null,
+      opacity: 1,
+      width: this.style.width,
+      contents: "",
+      author: "",
+    };
+  }
+
+  /** Like `locate`, but keeps the point on the given page. */
+  private locateOn(page: number, clientX: number, clientY: number): { x: number; y: number } {
+    const rect = this.root.getBoundingClientRect();
+    const box = this.box(page);
+    const s = Layout.scale(this.zoom);
+    const size = this.doc.pages[page]!;
+    const x = (clientX - rect.left + this.root.scrollLeft - box.left) / s;
+    const y = (clientY - rect.top + this.root.scrollTop - box.top) / s;
+    return { x: Math.min(Math.max(0, x), size.w), y: Math.min(Math.max(0, y), size.h) };
+  }
+
+  /** Starts drawing, placing a note or moving an annotation. Returns false to let text selection run. */
+  private beginAnnotationGesture(event: PointerEvent): boolean {
+    if (!this.store) return false;
+    const where = this.locate(event.clientX, event.clientY);
+    const size = this.doc.pages[where.page]!;
+    const onPage = where.x >= 0 && where.y >= 0 && where.x <= size.w && where.y <= size.h;
+    this.pressedId = null;
+
+    if (this.tool === "note") {
+      if (!onPage) return true;
+      const at = clampRect({ x: where.x, y: where.y, w: 20, h: 20 }, size.w, size.h);
+      this.setTool("select");
+      this.callbacks.onToolChange?.("select");
+      void this.store
+        .add(where.page, { ...this.blankDraft("note"), rect: at })
+        .then((made) => this.selectAnnotation(made.id))
+        .catch((e) => this.callbacks.onError?.(e));
+      return true;
+    }
+    if (DRAW_TOOLS.includes(this.tool)) {
+      if (!onPage) return true;
+      this.clearSelection();
+      this.gesture = { type: "draw", tool: this.tool as DrawTool, page: where.page, points: [where.x, where.y] };
+      this.root.setPointerCapture(event.pointerId);
+      return true;
+    }
+    if (this.tool === "select" && onPage && !event.shiftKey) {
+      const slack = 4 / Layout.scale(this.zoom);
+      const hit = annotationAt(this.store.peek(where.page) ?? [], where.x, where.y, slack);
+      if (hit) {
+        this.pressedId = hit.id;
+        // Notes, drawings and shapes can be dragged; text markup stays with its text.
+        if (hit.quads.length === 0) {
+          this.clearSelection();
+          this.gesture = { type: "move", page: where.page, annotation: hit, fromX: where.x, fromY: where.y, dx: 0, dy: 0, moved: false };
+          this.root.setPointerCapture(event.pointerId);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private continueAnnotationGesture(event: PointerEvent): void {
+    const g = this.gesture;
+    if (!g) return;
+    const at = this.locateOn(g.page, event.clientX, event.clientY);
+    if (g.type === "draw") {
+      if (g.tool === "pen") {
+        const n = g.points.length;
+        // Skip points closer than half a screen pixel to the last one.
+        if (Math.hypot(at.x - g.points[n - 2]!, at.y - g.points[n - 1]!) * Layout.scale(this.zoom) >= 0.5) g.points.push(at.x, at.y);
+      } else {
+        g.points = [g.points[0]!, g.points[1]!, at.x, at.y];
+      }
+    } else {
+      const size = this.doc.pages[g.page]!;
+      const r = g.annotation.bounds;
+      // Keep the whole annotation on the page.
+      g.dx = Math.min(Math.max(at.x - g.fromX, -r.x), size.w - r.x - r.w);
+      g.dy = Math.min(Math.max(at.y - g.fromY, -r.y), size.h - r.y - r.h);
+      if (Math.hypot(g.dx, g.dy) * Layout.scale(this.zoom) > 3) g.moved = true;
+    }
+    const view = this.pages.get(g.page);
+    if (view) this.drawMarks(view);
+  }
+
+  private finishAnnotationGesture(cancelled: boolean): void {
+    const g = this.gesture;
+    this.gesture = null;
+    if (!g || !this.store) return;
+    const view = this.pages.get(g.page);
+    const fail = (e: unknown) => {
+      if (view) this.clearPending(view);
+      this.callbacks.onError?.(e);
+    };
+
+    if (g.type === "move") {
+      if (cancelled || !g.moved) {
+        if (view) this.drawMarks(view);
+        if (!cancelled) this.selectAnnotation(g.annotation.id);
+        return;
+      }
+      const a = g.annotation;
+      const change: Partial<AnnotationDraft> =
+        a.kind === "ink"
+          ? { strokes: a.strokes.map((s) => s.map((v, i) => v + (i % 2 === 0 ? g.dx : g.dy))) }
+          : { rect: { ...a.bounds, x: a.bounds.x + g.dx, y: a.bounds.y + g.dy } };
+      if (view) this.keepPending(view, this.shapeFor({ ...draftOf(a), ...change }));
+      void this.store
+        .restyle(a.id, change)
+        .then(() => this.selectAnnotation(a.id))
+        .catch(fail);
+      return;
+    }
+
+    if (view) this.drawMarks(view);
+    if (cancelled) return;
+    const draft = this.draftFromDrawing(g);
+    if (!draft) return;
+    if (view) this.keepPending(view, this.shapeFor(draft));
+    void this.store.add(g.page, draft).catch(fail);
+  }
+
+  /** Turns a finished drag into the annotation to create, or null if it was too small to mean anything. */
+  private draftFromDrawing(g: Extract<Gesture, { type: "draw" }>): AnnotationDraft | null {
+    const [x1, y1] = [g.points[0]!, g.points[1]!];
+    const [x2, y2] = [g.points[g.points.length - 2]!, g.points[g.points.length - 1]!];
+    const tiny = 3 / Layout.scale(this.zoom);
+    switch (g.tool) {
+      case "pen": {
+        // A tap makes a dot.
+        const points = g.points.length >= 4 ? simplifyStroke(g.points, 0.35 / Layout.scale(this.zoom)) : [x1, y1, x1 + 0.1, y1];
+        return { ...this.blankDraft("ink"), strokes: [points] };
+      }
+      case "line":
+      case "arrow": {
+        if (Math.hypot(x2 - x1, y2 - y1) < tiny) return null;
+        const strokes = g.tool === "arrow" ? arrowStrokes(x1, y1, x2, y2, this.style.width) : [[x1, y1, x2, y2]];
+        return { ...this.blankDraft("ink"), strokes };
+      }
+      case "rectangle":
+      case "ellipse": {
+        const rect = { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+        if (rect.w < tiny || rect.h < tiny) return null;
+        return { ...this.blankDraft(g.tool), rect };
+      }
+    }
+  }
+
+  /** A vector drawing of an ink or shape annotation, in points. */
+  private shapeFor(draft: AnnotationDraft): SVGElement | null {
+    let el: SVGElement;
+    if (draft.kind === "ink") {
+      el = document.createElementNS(SVG_NS, "path");
+      el.setAttribute("d", draft.strokes.map((s) => `M${s[0]} ${s[1]}` + pairs(s.slice(2)).map(([x, y]) => `L${x} ${y}`).join("")).join(""));
+      el.setAttribute("stroke-linecap", "round");
+      el.setAttribute("stroke-linejoin", "round");
+    } else if (draft.kind === "rectangle" && draft.rect) {
+      el = document.createElementNS(SVG_NS, "rect");
+      for (const [k, v] of Object.entries({ x: draft.rect.x, y: draft.rect.y, width: draft.rect.w, height: draft.rect.h })) el.setAttribute(k, String(v));
+    } else if (draft.kind === "ellipse" && draft.rect) {
+      el = document.createElementNS(SVG_NS, "ellipse");
+      const r = draft.rect;
+      for (const [k, v] of Object.entries({ cx: r.x + r.w / 2, cy: r.y + r.h / 2, rx: r.w / 2, ry: r.h / 2 })) el.setAttribute(k, String(v));
+    } else {
+      return null;
+    }
+    el.setAttribute("fill", draft.fill ?? "none");
+    el.setAttribute("stroke", draft.color);
+    el.setAttribute("stroke-width", String(draft.width));
+    el.setAttribute("opacity", String(draft.opacity));
+    return el;
+  }
+
+  private keepPending(view: PageView, shape: SVGElement | null): void {
+    if (!shape) return;
+    view.pending.push(shape);
+    this.drawMarks(view);
+    // Never leave a stand-in on screen for long, whatever happens to the redraw.
+    window.setTimeout(() => {
+      const at = view.pending.indexOf(shape);
+      if (at >= 0) {
+        view.pending.splice(at, 1);
+        this.drawMarks(view);
+      }
+    }, 4000);
+  }
+
+  private clearPending(view: PageView): void {
+    if (view.pending.length === 0) return;
+    view.pending = [];
+    this.drawMarks(view);
+  }
+
+  /** Draws the outline of the picked annotation and whatever is being drawn or moved. */
+  private drawMarks(view: PageView): void {
+    const nodes: SVGElement[] = [...view.pending];
+    const g = this.gesture;
+    const px = 1 / Layout.scale(this.zoom); // one screen pixel, in points
+
+    const outline = (r: Rect, pad: number) => {
+      const el = document.createElementNS(SVG_NS, "rect");
+      for (const [k, v] of Object.entries({ x: r.x - pad, y: r.y - pad, width: r.w + 2 * pad, height: r.h + 2 * pad })) el.setAttribute(k, String(v));
+      el.setAttribute("class", "annot-outline");
+      el.setAttribute("stroke-width", String(1.5 * px));
+      el.setAttribute("stroke-dasharray", `${4 * px} ${3 * px}`);
+      nodes.push(el);
+    };
+
+    if (g && g.page === view.index) {
+      if (g.type === "draw") {
+        const draft = g.tool === "pen" ? { ...this.blankDraft("ink"), strokes: [g.points.length >= 4 ? g.points : [...g.points, ...g.points]] } : this.draftFromDrawing(g);
+        const shape = draft && this.shapeFor(draft);
+        if (shape) nodes.push(shape);
+      } else if (g.moved) {
+        const r = g.annotation.bounds;
+        outline({ ...r, x: r.x + g.dx, y: r.y + g.dy }, 2 * px);
+      }
+    }
+
+    const selected = this.selectedId && !(g?.type === "move" && g.moved) ? this.store?.peek(view.index)?.find((a) => a.id === this.selectedId) : null;
+    if (selected) {
+      if (selected.quads.length > 0) for (const q of selected.quads) outline(q, px);
+      else outline(selected.bounds, 2 * px);
+    }
+    view.marks.replaceChildren(...nodes);
+  }
+
+  /** Moves the popup anchor to just below the picked annotation. */
+  private placeAnchor(): void {
+    const found = this.selectedId && this.store ? this.store.find(this.selectedId) : null;
+    if (!found) {
+      this.popupAnchor.remove();
+      return;
+    }
+    const box = this.box(found.page);
+    const s = Layout.scale(this.zoom);
+    const r = found.annotation.bounds;
+    this.popupAnchor.style.left = `${box.left + r.x * s}px`;
+    this.popupAnchor.style.top = `${box.top + (r.y + r.h) * s + 8}px`;
+    if (this.popupAnchor.parentElement !== this.content) this.content.appendChild(this.popupAnchor);
+  }
 
   private selectionChanged(): void {
     for (const view of this.pages.values()) this.drawOverlay(view);
@@ -895,6 +1332,12 @@ function positionRect(el: HTMLElement, rect: Rect, scale: number, pad = 0): void
   el.style.top = `${rect.y * scale - pad}px`;
   el.style.width = `${rect.w * scale + 2 * pad}px`;
   el.style.height = `${rect.h * scale + 2 * pad}px`;
+}
+
+function pairs(flat: number[]): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i + 1 < flat.length; i += 2) out.push([flat[i]!, flat[i + 1]!]);
+  return out;
 }
 
 function comparePoints(a: TextPoint, b: TextPoint): number {

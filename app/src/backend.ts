@@ -74,6 +74,51 @@ export interface TileRequest {
   h: number;
 }
 
+export type AnnotationKind = "highlight" | "underline" | "strikeout" | "squiggly" | "note" | "ink" | "rectangle" | "ellipse";
+
+/** What is needed to create an annotation. Geometry is in points from the page's top-left. */
+export interface AnnotationDraft {
+  kind: AnnotationKind;
+  /** Text markup: one rectangle per line of text. */
+  quads: Rect[];
+  /** Ink: each stroke as a flat list of x, y pairs. */
+  strokes: number[][];
+  /** Notes and shapes: where the annotation sits. */
+  rect: Rect | null;
+  /** "#rrggbb" */
+  color: string;
+  fill: string | null;
+  opacity: number;
+  /** Line width in points. */
+  width: number;
+  /** The comment attached to it. */
+  contents: string;
+  author: string;
+}
+
+export interface Annotation extends AnnotationDraft {
+  id: string;
+  /** The box around everything the annotation draws. */
+  bounds: Rect;
+  modified: string;
+}
+
+/** The parts of an annotation that describe how to make it again. */
+export function draftOf(a: Annotation): AnnotationDraft {
+  return {
+    kind: a.kind,
+    quads: a.quads,
+    strokes: a.strokes,
+    rect: a.rect,
+    color: a.color,
+    fill: a.fill,
+    opacity: a.opacity,
+    width: a.width,
+    contents: a.contents,
+    author: a.author,
+  };
+}
+
 export type EngineErrorKind =
   | "engineUnavailable"
   | "io"
@@ -144,6 +189,13 @@ export interface Backend {
     onHits: (hits: SearchHit[]) => void,
     onProgress: (pagesDone: number) => void,
   ): Promise<boolean>;
+  annotations(doc: number, page: number): Promise<Annotation[]>;
+  /** Adds an annotation; with `id`, brings back a removed one under its old id. */
+  addAnnotation(doc: number, page: number, draft: AnnotationDraft, id?: string): Promise<Annotation>;
+  removeAnnotation(doc: number, page: number, id: string): Promise<void>;
+  setAnnotationContents(doc: number, page: number, id: string, contents: string): Promise<Annotation>;
+  /** Saves over the document's own file, or to `path`. */
+  saveDocument(doc: number, path?: string): Promise<DocInfo>;
 }
 
 export const backend: Backend = {
@@ -167,4 +219,9 @@ export const backend: Backend = {
     };
     return invoke("search", { doc, pageCount, startPage, query, options, ticket, onEvent });
   },
+  annotations: (doc, page) => invoke("annotations", { doc, page }),
+  addAnnotation: (doc, page, draft, id) => invoke("add_annotation", { doc, page, draft, id: id ?? null }),
+  removeAnnotation: (doc, page, id) => invoke("remove_annotation", { doc, page, id }),
+  setAnnotationContents: (doc, page, id, contents) => invoke("set_annotation_contents", { doc, page, id, contents }),
+  saveDocument: (doc, path) => invoke("save_document", { doc, path: path ?? null }),
 };

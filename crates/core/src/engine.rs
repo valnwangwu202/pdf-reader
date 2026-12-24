@@ -419,7 +419,17 @@ impl<'a> Worker<'a> {
             let file = doc.document.save(file).map_err(|()| Error::Io(format!("{}: could not write the file", target.display())))?;
             file.sync_all().map_err(io)
         });
-        if let Err(e) = written.and_then(|()| std::fs::rename(&temp, &target).map_err(io)) {
+        // Read the new file back before it replaces anything: if it does not open with the
+        // same pages, the original is left exactly as it was.
+        let checked = written.and_then(|()| {
+            let reread = self.load(id, &temp, password.as_deref()).map(|(_, info)| info.page_count);
+            if reread == Ok(doc.page_count) {
+                Ok(())
+            } else {
+                Err(Error::Engine("the saved file did not read back correctly, so the original was kept".into()))
+            }
+        });
+        if let Err(e) = checked.and_then(|()| std::fs::rename(&temp, &target).map_err(io)) {
             let _ = std::fs::remove_file(&temp);
             return Err(e);
         }

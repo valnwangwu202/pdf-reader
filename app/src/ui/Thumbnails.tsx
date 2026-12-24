@@ -79,6 +79,9 @@ export function Thumbnails({ doc, previews, currentPage, onSelect }: Props) {
 
 function Thumb({ page, previews, width, height }: { page: number; previews: PreviewCache; width: number; height: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  // Bumped when the page changes (an annotation was added), to fetch a fresh picture.
+  const [version, setVersion] = useState(0);
+  useEffect(() => previews.onInvalidate((changed) => changed === page && setVersion((v) => v + 1)), [page, previews]);
   useEffect(() => {
     let alive = true;
     void previews
@@ -94,6 +97,6 @@ function Thumb({ page, previews, width, height }: { page: number; previews: Prev
     return () => {
       alive = false;
     };
-  }, [page, previews]);
+  }, [page, previews, version]);
   return <canvas ref={canvas} className="thumb-image" style={{ width, height }} />;
 }

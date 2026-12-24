@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { FitMode } from "../lib/layout";
 import { IconDown, IconMinus, IconPlus, IconPrint, IconSearch, IconSidebar, IconUp } from "./icons";
 
@@ -15,6 +15,8 @@ interface Props {
   onFit(fit: FitMode): void;
   onFind(): void;
   onPrint(): void;
+  /** Extra tools shown after the zoom controls. */
+  children?: ReactNode;
 }
 
 const PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
@@ -90,6 +92,8 @@ export function Toolbar(props: Props) {
       <button className="tool" onClick={() => props.onZoomStep(1)} title="Zoom in (Ctrl++)">
         <IconPlus />
       </button>
+      {props.children && <div className="tool-sep" />}
+      {props.children}
       <div className="tool-spacer" />
       <button className="tool print-button" onClick={props.onPrint} title="Print (Ctrl+P)">
         <IconPrint />

@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Backend, DocInfo } from "../backend";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { groupOf, loadStyles, saveStyles } from "../annotations/palette";
+import { AnnotationStore } from "../annotations/store";
+import { describeError, type Backend, type DocInfo } from "../backend";
 import { savedPosition, savePosition } from "../lib/storage";
 import { PreviewCache } from "../viewer/previews";
-import { Viewer, type ViewState } from "../viewer/Viewer";
+import { Viewer, type MarkupTool, type Tool, type ToolStyle, type ViewState } from "../viewer/Viewer";
+import { AnnotationPopup } from "./AnnotationPopup";
+import { AnnotationTools } from "./AnnotationTools";
+import { Comments } from "./Comments";
 import { PrintDialog } from "./PrintDialog";
 import { FindBar } from "./FindBar";
 import { Outline } from "./Outline";
@@ -14,17 +20,30 @@ interface Props {
   doc: DocInfo;
   backend: Backend;
   active: boolean;
+  /** Where the document is saved now; changes after "Save As". */
+  path: string;
   onOpenUrl(url: string): void;
   onNotice(message: string): void;
+  /** Tells the app whether this document has unsaved changes. */
+  onDirtyChange(dirty: boolean): void;
+  /** The document was written to disk (possibly under a new name). */
+  onSaved(info: DocInfo): void;
+  /** Hands the app a way to save this document, e.g. when closing it. Resolves to false if it was not saved. */
+  registerSave(save: (() => Promise<boolean>) | null): void;
 }
 
-type Panel = "pages" | "bookmarks";
+type Panel = "pages" | "bookmarks" | "comments";
 
 /** One open document: its toolbar, side panel, page view and find bar. */
-export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props) {
+export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, onDirtyChange, onSaved, registerSave }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const viewer = useRef<Viewer | null>(null);
   const previews = useMemo(() => new PreviewCache(doc, backend), [doc, backend]);
+  const store = useMemo(() => new AnnotationStore(doc.id, doc.pageCount, backend), [doc, backend]);
+  const edits = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [tool, setToolState] = useState<Tool>("select");
+  const [styles, setStyles] = useState(loadStyles);
+  const [picked, setPicked] = useState<{ id: string; anchor: HTMLElement } | null>(null);
   const [view, setView] = useState<ViewState>({ page: 0, zoom: 1, fit: "width" });
   const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem("sidebar") !== "closed");
   const [panel, setPanel] = useState<Panel>(doc.hasOutline ? "bookmarks" : "pages");
@@ -32,8 +51,9 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
   const [findFocus, setFindFocus] = useState(0);
   const [printOpen, setPrintOpen] = useState(false);
 
-  const callbacks = useRef({ onOpenUrl, onNotice });
-  callbacks.current = { onOpenUrl, onNotice };
+  const callbacks = useRef({ onOpenUrl, onNotice, onDirtyChange, onSaved, registerSave });
+  callbacks.current = { onOpenUrl, onNotice, onDirtyChange, onSaved, registerSave };
+  const fail = useCallback((e: unknown) => callbacks.current.onNotice(describeError(e)), []);
 
   useEffect(() => {
     const saved = savedPosition(doc.path);
@@ -46,10 +66,14 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
         onViewChange: setView,
         onSelectionChange: () => undefined,
         onOpenUrl: (url) => callbacks.current.onOpenUrl(url),
+        onAnnotationSelect: (id, anchor) => setPicked(id && anchor ? { id, anchor } : null),
+        onToolChange: setToolState,
+        onError: fail,
       },
       saved ? { zoom: saved.zoom, fit: saved.fit, page: saved.page, offset: saved.offset } : { fit: "width" },
     );
     viewer.current = instance;
+    instance.attachAnnotations(store);
     setView(instance.getState());
 
     const remember = () => {
@@ -66,7 +90,72 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
       previews.clear();
       viewer.current = null;
     };
-  }, [doc, backend, previews]);
+  }, [doc, backend, previews, store, fail]);
+
+  // ---- annotations ----------------------------------------------------------------
+
+  const group = groupOf(tool);
+  const style: ToolStyle | null = group ? styles[group] : null;
+
+  const chooseTool = useCallback(
+    (next: Tool) => {
+      const instance = viewer.current;
+      if (!instance) return;
+      const nextGroup = groupOf(next);
+      if (nextGroup) instance.setStyle(styles[nextGroup]);
+      // With text already selected, a markup button marks it straight away.
+      if ((next === "highlight" || next === "underline" || next === "strikeout") && instance.hasSelection()) {
+        void instance.markSelection(next as MarkupTool).catch(fail);
+        return;
+      }
+      const toggled = next === instance.getTool() ? "select" : next;
+      instance.setTool(toggled);
+      setToolState(toggled);
+    },
+    [styles, fail],
+  );
+
+  const chooseStyle = useCallback(
+    (next: ToolStyle) => {
+      if (!group) return;
+      const all = { ...styles, [group]: next };
+      setStyles(all);
+      saveStyles(all);
+      viewer.current?.setStyle(next);
+    },
+    [group, styles],
+  );
+
+  const pickedAnnotation = picked ? (store.find(picked.id)?.annotation ?? null) : null;
+
+  const save = useCallback(
+    async (saveAs: boolean): Promise<boolean> => {
+      let target: string | undefined;
+      if (saveAs) {
+        const chosen = await saveDialog({ defaultPath: path, filters: [{ name: "PDF documents", extensions: ["pdf"] }] });
+        if (!chosen) return false;
+        target = chosen;
+      }
+      try {
+        await store.settled();
+        const info = await backend.saveDocument(doc.id, target);
+        store.markSaved();
+        callbacks.current.onSaved(info);
+        callbacks.current.onNotice(saveAs ? "Saved a copy and switched to it." : "Saved.");
+        return true;
+      } catch (e) {
+        callbacks.current.onNotice(`Could not save: ${describeError(e)}`);
+        return false;
+      }
+    },
+    [backend, doc, path, store],
+  );
+
+  useEffect(() => callbacks.current.onDirtyChange(edits.dirty), [edits.dirty]);
+  useEffect(() => {
+    callbacks.current.registerSave(() => save(false));
+    return () => callbacks.current.registerSave(null);
+  }, [save]);
 
   useEffect(() => {
     const instance = viewer.current;
@@ -75,11 +164,13 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
       instance.resume();
       instance.focus();
       // A handle for automated tests and for poking at the viewer from the dev tools.
-      (window as unknown as { __viewer?: Viewer }).__viewer = instance;
+      const hooks = window as unknown as { __viewer?: Viewer; __annotations?: AnnotationStore };
+      hooks.__viewer = instance;
+      hooks.__annotations = store;
     } else {
       instance.suspend();
     }
-  }, [active]);
+  }, [active, store]);
 
   const find = useFind(
     doc,
@@ -136,11 +227,15 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
       const instance = viewer.current;
       if (!instance) return;
       const mod = event.ctrlKey || event.metaKey;
-      const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement;
+      const typing =
+        event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement;
       const key = event.key.toLowerCase();
 
       if (printOpen) return; // the print dialog has the keyboard
-      if (mod && key === "p") {
+      if (mod && key === "s") {
+        event.preventDefault();
+        if (event.shiftKey || edits.dirty) void save(event.shiftKey);
+      } else if (mod && key === "p") {
         event.preventDefault();
         openPrint();
       } else if (mod && key === "f") {
@@ -174,6 +269,13 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
         instance.setFit("width");
       } else if (typing) {
         return;
+      } else if (mod && (key === "z" || key === "y")) {
+        event.preventDefault();
+        const redo = key === "y" || event.shiftKey;
+        void (redo ? store.redo() : store.undo()).catch(fail);
+      } else if ((key === "delete" || key === "backspace") && instance.selectedAnnotation()) {
+        event.preventDefault();
+        void store.remove(instance.selectedAnnotation()!).catch(fail);
       } else if (mod && key === "c") {
         event.preventDefault();
         void copySelection();
@@ -182,6 +284,10 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
         instance.selectAll();
       } else if (key === "escape") {
         if (findOpen) closeFind();
+        else if (instance.getTool() !== "select") {
+          instance.setTool("select");
+          setToolState("select");
+        } else if (instance.selectedAnnotation()) instance.selectAnnotation(null);
         else instance.clearSelection();
       } else if (!mod && (key === "arrowleft" || key === "arrowright") && instance.root.scrollWidth <= instance.root.clientWidth) {
         // With nothing to scroll sideways, left and right turn pages.
@@ -197,7 +303,7 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, findOpen, find, toggleSidebar, copySelection, closeFind, doc, printOpen, openPrint]);
+  }, [active, findOpen, find, toggleSidebar, copySelection, closeFind, doc, printOpen, openPrint, edits.dirty, save, store, fail]);
 
   return (
     <div className="doc" hidden={!active}>
@@ -217,7 +323,31 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
           setFindFocus((n) => n + 1);
         }}
         onPrint={openPrint}
-      />
+      >
+        <AnnotationTools
+          tool={tool}
+          style={style}
+          hasWidth={group === "draw"}
+          canUndo={edits.canUndo}
+          canRedo={edits.canRedo}
+          dirty={edits.dirty}
+          onTool={chooseTool}
+          onStyle={chooseStyle}
+          onUndo={() => void store.undo().catch(fail)}
+          onRedo={() => void store.redo().catch(fail)}
+          onSave={() => void save(false)}
+        />
+      </Toolbar>
+      {picked && pickedAnnotation && (
+        <AnnotationPopup
+          annotation={pickedAnnotation}
+          anchor={picked.anchor}
+          onColor={(color) => void store.restyle(picked.id, { color }).catch(fail)}
+          onWidth={(width) => void store.restyle(picked.id, { width }).catch(fail)}
+          onComment={(text) => void store.setContents(picked.id, text).catch(fail)}
+          onDelete={() => void store.remove(picked.id).catch(fail)}
+        />
+      )}
       {printOpen && (
         <PrintDialog
           doc={doc}
@@ -239,11 +369,16 @@ export function DocumentTab({ doc, backend, active, onOpenUrl, onNotice }: Props
               <button role="tab" aria-selected={panel === "bookmarks"} className={panel === "bookmarks" ? "active" : ""} onClick={() => setPanel("bookmarks")}>
                 Bookmarks
               </button>
+              <button role="tab" aria-selected={panel === "comments"} className={panel === "comments" ? "active" : ""} onClick={() => setPanel("comments")}>
+                Comments
+              </button>
             </div>
             {panel === "pages" ? (
               <Thumbnails doc={doc} previews={previews} currentPage={view.page} onSelect={(page) => viewer.current?.goToPage(page)} />
-            ) : (
+            ) : panel === "bookmarks" ? (
               <Outline doc={doc} backend={backend} onNavigate={(item) => void viewer.current?.followLink(item)} />
+            ) : (
+              <Comments store={store} selectedId={picked?.id ?? null} onSelect={(id) => viewer.current?.selectAnnotation(id, true)} />
             )}
           </aside>
         )}

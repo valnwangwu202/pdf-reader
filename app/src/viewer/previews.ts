@@ -11,6 +11,7 @@ export class PreviewCache {
     void pending.then((canvas) => (canvas.width = 0)).catch(() => undefined);
   });
   private readonly tickets = new Map<number, number>();
+  private readonly listeners = new Set<(page: number) => void>();
 
   constructor(
     private readonly doc: DocInfo,
@@ -48,6 +49,19 @@ export class PreviewCache {
   cancel(page: number): void {
     const ticket = this.tickets.get(page);
     if (ticket !== undefined) this.backend.cancel([ticket]);
+  }
+
+  /** Forgets a page's preview because the page now looks different. */
+  invalidate(page: number): void {
+    this.cancel(page);
+    this.cache.delete(page);
+    for (const listener of this.listeners) listener(page);
+  }
+
+  /** Called with a page number when its preview should be fetched again. */
+  onInvalidate(listener: (page: number) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
   clear(): void {

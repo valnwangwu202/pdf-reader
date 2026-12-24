@@ -155,7 +155,7 @@ fn every_kind_draws_in_its_colour() {
     assert_eq!(ink.draft.strokes[0].len(), 6);
     assert!((ink.draft.strokes[0][2] - 200.0).abs() < 0.01 && (ink.draft.strokes[0][3] - 400.0).abs() < 0.01);
     assert!((ink.draft.width - 4.0).abs() < 0.001);
-    assert!(ink.rect.x <= 98.0 && ink.rect.y <= 398.0 && ink.rect.x + ink.rect.w >= 302.0 && ink.rect.y + ink.rect.h >= 402.0);
+    assert!(ink.bounds.x <= 98.0 && ink.bounds.y <= 398.0 && ink.bounds.x + ink.bounds.w >= 302.0 && ink.bounds.y + ink.bounds.h >= 402.0);
 
     // A filled rectangle with a different border colour.
     let mut rect = draft(AnnotationKind::Rectangle, "#ff0000");
@@ -191,14 +191,14 @@ fn every_kind_draws_in_its_colour() {
     note.contents = "Remember this.\nSecond line, with ünïcödé.".into();
     let note = engine().add_annotation(doc, page, note, None).unwrap();
     assert_eq!(note.draft.contents, "Remember this.\nSecond line, with ünïcödé.");
-    assert!((note.rect.x - 400.0).abs() < 0.01 && (note.rect.y - 200.0).abs() < 0.01 && (note.rect.w - 20.0).abs() < 0.01);
+    assert!((note.bounds.x - 400.0).abs() < 0.01 && (note.bounds.y - 200.0).abs() < 0.01 && (note.bounds.w - 20.0).abs() < 0.01);
     let icon = (0..40).flat_map(|y| (0..40).map(move |x| (x, y))).filter(|(x, y)| color_at(doc, page, 400.0 + *x as f32 / 2.0, 200.0 + *y as f32 / 2.0) != WHITE).count();
     assert!(icon > 50, "the note icon should be visible, {icon} pixels drawn");
 
     // Changing a comment keeps everything else.
     let edited = engine().set_annotation_contents(doc, page, &note.id, "Changed").unwrap();
     assert_eq!(edited.draft.contents, "Changed");
-    assert_eq!((edited.id.as_str(), edited.rect), (note.id.as_str(), note.rect));
+    assert_eq!((edited.id.as_str(), edited.bounds), (note.id.as_str(), note.bounds));
 
     assert_eq!(engine().annotations(doc, page).unwrap().len(), 5);
     assert!(engine().annotations(doc, 0).unwrap().is_empty(), "other pages are untouched");
