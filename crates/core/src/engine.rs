@@ -942,6 +942,7 @@ fn describe(id: DocId, path: &Path, document: &Document) -> Result<DocInfo> {
         can_copy: permissions & PERMISSION_COPY != 0,
         can_print: permissions & (PERMISSION_PRINT | PERMISSION_PRINT_HIGH_QUALITY) != 0,
         has_outline: document.first_bookmark().is_some(),
+        has_form: document.has_form(),
         pages,
     })
 }

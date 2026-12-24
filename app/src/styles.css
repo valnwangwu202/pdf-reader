@@ -506,6 +506,92 @@ select:focus-visible,
   pointer-events: none;
 }
 
+/* ---- form controls ---- */
+
+.page-fields {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.field {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 0.25em;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  pointer-events: auto;
+  /* A light tint shows where the form can be filled in; the answer itself is part of the page picture. */
+  background: rgba(40, 110, 230, 0.1);
+  color: transparent;
+  font-family: Helvetica, Arial, sans-serif;
+  line-height: 1.2;
+  appearance: none;
+  resize: none;
+  overflow: hidden;
+}
+
+.field:hover {
+  background: rgba(40, 110, 230, 0.18);
+}
+
+.field:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+
+/* While being typed in, a text box covers the page's own copy of the words. */
+.field-text:focus {
+  background: #fff;
+  color: #000;
+  overflow: auto;
+}
+
+textarea.field {
+  padding-top: 0.2em;
+  white-space: pre-wrap;
+}
+
+.field-checkbox,
+.field-radio {
+  padding: 0;
+  cursor: pointer;
+}
+
+.field-radio {
+  border-radius: 50%;
+}
+
+.field-dropdown option,
+.field-list option {
+  color: #000;
+  background: #fff;
+}
+
+/* A list shows its own rows, so a click lands on the row it appears to. */
+.field-list {
+  background: #fff;
+  color: #000;
+  padding: 0;
+  overflow: auto;
+}
+
+/* With a drawing or markup tool chosen, the page is for drawing on. */
+.viewer.drawing .field,
+.viewer.typing .field,
+.viewer.marking .field {
+  pointer-events: none;
+  background: transparent;
+}
+
+@media print {
+  .page-fields {
+    display: none;
+  }
+}
+
 .sel,
 .hit {
   position: absolute;

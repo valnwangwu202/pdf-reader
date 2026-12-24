@@ -141,6 +141,7 @@ export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, o
         target = chosen;
       }
       try {
+        await viewer.current?.flushForms();
         await store.settled();
         const info = await backend.saveDocument(doc.id, target);
         pagesDirty.current = false;
@@ -161,7 +162,8 @@ export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, o
   const editPages = useCallback(
     async (edit: PageEdit): Promise<boolean> => {
       try {
-        // Let annotation changes that are on their way finish first: they name pages by number.
+        // Let changes that are on their way finish first: they name pages by number.
+        await viewer.current?.flushForms();
         await store.settled();
         const info = await backend.editPages(doc.id, edit);
         pagesDirty.current = true;

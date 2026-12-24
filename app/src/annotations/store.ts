@@ -28,6 +28,7 @@ export class AnnotationStore {
   /** Counts changes since opening; compared with the count at the last save. */
   private edits = 0;
   private savedAt = 0;
+  private otherChanges = false;
   private revision = 0;
   private complete = false;
   private loadingAll: Promise<void> | null = null;
@@ -205,7 +206,15 @@ export class AnnotationStore {
   }
 
   /** Call after the document has been written to disk. */
+  /** Notes a change to the document made outside the store (a form was filled in). */
+  markChanged(): void {
+    if (this.otherChanges) return;
+    this.otherChanges = true;
+    this.bump();
+  }
+
   markSaved(): void {
+    this.otherChanges = false;
     this.savedAt = this.edits;
     this.bump();
   }
@@ -300,7 +309,7 @@ export class AnnotationStore {
   private makeSnapshot(): StoreSnapshot {
     return {
       revision: this.revision,
-      dirty: this.edits !== this.savedAt,
+      dirty: this.edits !== this.savedAt || this.otherChanges,
       canUndo: this.undoStack.length > 0,
       canRedo: this.redoStack.length > 0,
       complete: this.complete,

@@ -39,6 +39,8 @@ pub struct DocInfo {
     pub can_copy: bool,
     pub can_print: bool,
     pub has_outline: bool,
+    /// True when the document has a form that can be filled in.
+    pub has_form: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

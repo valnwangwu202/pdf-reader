@@ -10,6 +10,8 @@ import {
   type AnnotationKind,
   type Backend,
   type DocInfo,
+  type FieldChange,
+  type FormField,
   type LinkInfo,
   type Rect,
   type SearchHit,
@@ -141,6 +143,8 @@ interface PageView {
   pending: SVGElement[];
   links: HTMLDivElement;
   linksLoaded: boolean;
+  /** Boxes to type in and tick, laid over the form controls drawn on the page. */
+  fields: HTMLDivElement;
 }
 
 /** How many tile renders may be waiting on the engine at once. */
@@ -633,9 +637,11 @@ export class Viewer {
     const size = this.doc.pages[index]!;
     marks.setAttribute("viewBox", `0 0 ${size.w} ${size.h}`);
     marks.setAttribute("preserveAspectRatio", "none");
-    el.append(preview, overlay, marks, links);
+    const fields = document.createElement("div");
+    fields.className = "page-fields";
+    el.append(preview, overlay, marks, links, fields);
 
-    const view: PageView = { index, el, preview, layer: null, stale: null, overlay, marks, pending: [], links, linksLoaded: false };
+    const view: PageView = { index, el, preview, layer: null, stale: null, overlay, marks, pending: [], links, linksLoaded: false, fields };
     this.pages.set(index, view);
     this.placePage(view);
     this.content.appendChild(el);
@@ -654,6 +660,14 @@ export class Viewer {
       if (this.pages.get(index) === view) this.drawLinks(view, links);
     });
     this.drawOverlay(view);
+    if (this.doc.hasForm) {
+      void this.backend
+        .formFields(this.doc.id, index)
+        .then((found) => {
+          if (this.pages.get(index) === view) this.drawFields(view, found);
+        })
+        .catch(() => undefined);
+    }
     if (this.store) {
       void this.store
         .load(index)
@@ -681,6 +695,8 @@ export class Viewer {
     style.top = `${box.top}px`;
     style.width = `${box.width}px`;
     style.height = `${box.height}px`;
+    // Inside the form layer one "em" is one point, so typed text grows with the zoom.
+    view.fields.style.fontSize = `${Layout.scale(this.zoom)}px`;
 
     const scale = this.deviceScale();
     if (view.layer && view.layer.scale !== scale) {
@@ -1103,6 +1119,129 @@ export class Viewer {
       this.selectAnnotation(this.pressedId);
     }
     this.pressedId = null;
+  }
+
+  // ---- forms --------------------------------------------------------------------
+  //
+  // The page picture already shows each form control with its answer. On top of each
+  // sits an invisible HTML control of the same size; it shows itself while being typed
+  // in, hands the answer to the engine, and the page is drawn again with it.
+
+  private formWork: Promise<void> = Promise.resolve();
+
+  /** Finishes any answer still being typed, and waits for the engine to have them all. */
+  async flushForms(): Promise<void> {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest(".page-fields") && this.root.contains(active)) active.blur();
+    await this.formWork;
+  }
+
+  private drawFields(view: PageView, fields: FormField[]): void {
+    const size = this.doc.pages[view.index]!;
+    const made: HTMLElement[] = [];
+    for (const field of fields) {
+      if (field.readOnly || field.kind === "button" || field.kind === "signature") continue;
+      const el = this.makeField(view, field);
+      el.classList.add("field", `field-${field.kind}`);
+      el.dataset.index = String(field.index);
+      el.dataset.name = field.name;
+      el.title = field.label || field.name;
+      el.setAttribute("aria-label", field.label || field.name);
+      el.style.left = `${(field.rect.x / size.w) * 100}%`;
+      el.style.top = `${(field.rect.y / size.h) * 100}%`;
+      el.style.width = `${(field.rect.w / size.w) * 100}%`;
+      el.style.height = `${(field.rect.h / size.h) * 100}%`;
+      // Presses here belong to the control, not to text selection or the annotation tools.
+      el.addEventListener("pointerdown", (event) => event.stopPropagation());
+      made.push(el);
+    }
+    view.fields.replaceChildren(...made);
+  }
+
+  private makeField(view: PageView, field: FormField): HTMLElement {
+    const send = (change: FieldChange) => this.setField(view, field.index, change);
+    if (field.kind === "text" || (field.kind === "dropdown" && field.editable && field.options.length === 0)) {
+      const el = field.multiline ? document.createElement("textarea") : document.createElement("input");
+      if (el instanceof HTMLInputElement) el.type = field.password ? "password" : "text";
+      el.value = field.value;
+      el.spellcheck = false;
+      el.autocomplete = "off";
+      // A size that suits the box: most forms leave it to the viewer.
+      el.style.fontSize = `${field.multiline ? 10 : Math.max(6, Math.min(12, field.rect.h * 0.62))}em`;
+      let sent = field.value;
+      el.addEventListener("change", () => {
+        if (el.value === sent) return;
+        sent = el.value;
+        send({ type: "text", value: el.value });
+      });
+      el.addEventListener("keydown", (event) => {
+        const key = (event as KeyboardEvent).key;
+        if (key === "Escape") {
+          el.value = sent;
+          el.blur();
+          this.focus();
+        } else if (key === "Enter" && !field.multiline) {
+          el.blur();
+          this.focus();
+        }
+      });
+      return el;
+    }
+    if (field.kind === "checkbox" || field.kind === "radio") {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.setAttribute("role", field.kind);
+      el.setAttribute("aria-checked", String(field.checked));
+      el.addEventListener("click", () => {
+        const on = el.getAttribute("aria-checked") === "true";
+        if (field.kind === "radio" && on) return;
+        el.setAttribute("aria-checked", String(!on));
+        send({ type: "checked", value: !on });
+      });
+      return el;
+    }
+    const el = document.createElement("select");
+    el.multiple = field.kind === "list" && field.multiSelect;
+    if (field.kind === "list") el.size = Math.max(2, field.options.length);
+    field.options.forEach((option, i) => {
+      const item = document.createElement("option");
+      item.value = String(i);
+      item.textContent = option.label;
+      item.selected = option.selected;
+      el.appendChild(item);
+    });
+    if (!el.multiple && !field.options.some((o) => o.selected)) el.selectedIndex = -1;
+    el.style.fontSize = `${field.kind === "list" ? 10 : Math.max(6, Math.min(12, field.rect.h * 0.62))}em`;
+    el.addEventListener("change", () => {
+      const picks = [...el.selectedOptions].map((o) => Number(o.value));
+      if (picks.length > 0 || el.multiple) send({ type: "select", value: picks });
+    });
+    return el;
+  }
+
+  private setField(view: PageView, index: number, change: FieldChange): void {
+    const page = view.index;
+    this.formWork = this.formWork.then(async () => {
+      try {
+        const fields = await this.backend.setFormField(this.doc.id, page, index, change);
+        this.store?.markChanged();
+        this.refreshPage(page);
+        if (this.pages.get(page) === view) this.syncFields(view, fields);
+      } catch (e) {
+        this.callbacks.onError?.(e);
+      }
+    });
+  }
+
+  /** Brings the controls in line with the engine without disturbing the one in use. */
+  private syncFields(view: PageView, fields: FormField[]): void {
+    for (const field of fields) {
+      const el = view.fields.querySelector<HTMLElement>(`[data-index="${field.index}"]`);
+      if (!el || el === document.activeElement) continue;
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.value = field.value;
+      else if (el instanceof HTMLSelectElement) field.options.forEach((o, i) => (el.options[i]!.selected = o.selected));
+      else el.setAttribute("aria-checked", String(field.checked));
+    }
   }
 
   // ---- touch --------------------------------------------------------------------

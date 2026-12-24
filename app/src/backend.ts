@@ -20,6 +20,8 @@ export interface DocInfo {
   canCopy: boolean;
   canPrint: boolean;
   hasOutline: boolean;
+  /** True when the document has a form that can be filled in. */
+  hasForm: boolean;
 }
 
 export interface Rect {
@@ -179,6 +181,29 @@ export type PageEdit =
   | { op: "move"; pages: number[]; to: number }
   | { op: "insert"; path: string; password?: string | null; at: number };
 
+export type FieldKind = "text" | "checkbox" | "radio" | "dropdown" | "list" | "button" | "signature";
+
+/** One control of a fillable form. `rect` is in points from the page's top-left corner. */
+export interface FormField {
+  /** Identifies the control on its page. */
+  index: number;
+  kind: FieldKind;
+  name: string;
+  label: string;
+  rect: Rect;
+  value: string;
+  checked: boolean;
+  options: { label: string; selected: boolean }[];
+  readOnly: boolean;
+  multiline: boolean;
+  password: boolean;
+  editable: boolean;
+  multiSelect: boolean;
+}
+
+/** A new answer for a form field. */
+export type FieldChange = { type: "text"; value: string } | { type: "checked"; value: boolean } | { type: "select"; value: number[] };
+
 export interface Backend {
   takePendingFiles(): Promise<string[]>;
   openDocument(path: string, password?: string): Promise<DocInfo>;
@@ -207,6 +232,9 @@ export interface Backend {
   setAnnotationContents(doc: number, page: number, id: string, contents: string): Promise<Annotation>;
   /** Saves over the document's own file, or to `path`. */
   saveDocument(doc: number, path?: string): Promise<DocInfo>;
+  formFields(doc: number, page: number): Promise<FormField[]>;
+  /** Fills in one control; returns the page's controls as they are afterwards. */
+  setFormField(doc: number, page: number, index: number, change: FieldChange): Promise<FormField[]>;
   /** Changes the pages; returns the document's new shape. Nothing is written until it is saved. */
   editPages(doc: number, edit: PageEdit): Promise<DocInfo>;
   /** Writes the chosen pages, in the order given, to a new PDF. */
@@ -239,6 +267,8 @@ export const backend: Backend = {
   removeAnnotation: (doc, page, id) => invoke("remove_annotation", { doc, page, id }),
   setAnnotationContents: (doc, page, id, contents) => invoke("set_annotation_contents", { doc, page, id, contents }),
   saveDocument: (doc, path) => invoke("save_document", { doc, path: path ?? null }),
+  formFields: (doc, page) => invoke("form_fields", { doc, page }),
+  setFormField: (doc, page, index, change) => invoke("set_form_field", { doc, page, index, change }),
   editPages: (doc, edit) => invoke("edit_pages", { doc, edit }),
   extractPages: (doc, pages, path) => invoke("extract_pages", { doc, pages, path }),
 };

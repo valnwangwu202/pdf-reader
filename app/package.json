@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "tauri": "tauri",
-    "e2e": "node --test --test-concurrency=1 --test-reporter=spec e2e/reader.test.mjs e2e/annotations.test.mjs e2e/pages.test.mjs e2e/touch.test.mjs"
+    "e2e": "node --test --test-concurrency=1 --test-reporter=spec e2e/reader.test.mjs e2e/annotations.test.mjs e2e/pages.test.mjs e2e/touch.test.mjs e2e/forms.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
