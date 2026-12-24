@@ -73,6 +73,8 @@ enum Request {
     RemoveAnnotation { doc: DocId, page: u32, id: String, reply: Reply<()> },
     SetAnnotationContents { doc: DocId, page: u32, id: String, contents: String, reply: Reply<Annotation> },
     Save { doc: DocId, path: Option<PathBuf>, reply: Reply<DocInfo> },
+    EditPages { doc: DocId, edit: PageEdit, reply: Reply<DocInfo> },
+    ExtractPages { doc: DocId, pages: Vec<u32>, path: PathBuf, reply: Reply<()> },
 }
 
 struct Job {
@@ -195,6 +197,18 @@ impl Engine {
     /// from when `path` is `None`. The document stays open under the same id.
     pub fn save(&self, doc: DocId, path: Option<PathBuf>) -> Result<DocInfo> {
         self.call(Priority::Interactive, |reply| Request::Save { doc, path, reply })
+    }
+
+    /// Rotates, deletes, reorders or inserts pages, and returns the document's new shape.
+    /// Nothing is written to disk until `save`.
+    pub fn edit_pages(&self, doc: DocId, edit: PageEdit) -> Result<DocInfo> {
+        self.call(Priority::Interactive, |reply| Request::EditPages { doc, edit, reply })
+    }
+
+    /// Writes the chosen pages, in the order given, to a new PDF at `path`.
+    pub fn extract_pages(&self, doc: DocId, pages: Vec<u32>, path: impl Into<PathBuf>) -> Result<()> {
+        let path = path.into();
+        self.call(Priority::Interactive, |reply| Request::ExtractPages { doc, pages, path, reply })
     }
 }
 
@@ -339,6 +353,12 @@ impl<'a> Worker<'a> {
             Request::Save { doc, path, reply } => {
                 let _ = reply.send(self.save(doc, path));
             }
+            Request::EditPages { doc, edit, reply } => {
+                let _ = reply.send(self.edit_pages(doc, edit));
+            }
+            Request::ExtractPages { doc, pages, path, reply } => {
+                let _ = reply.send(self.extract_pages(doc, &pages, &path));
+            }
             Request::PageLabel { doc, page, reply } => {
                 let _ = reply.send(
                     self.doc(doc).and_then(|d| d.page(page).map(|_| ()).map(|()| d.document.page_label(page))),
@@ -360,33 +380,7 @@ impl<'a> Worker<'a> {
             OpenError::Other => Error::Engine("the document could not be opened".into()),
         })?;
 
-        let page_count = document.page_count();
-        let pages: Vec<PageSize> = (0..page_count)
-            .map(|i| document.page_size(i).map(|(w, h)| PageSize { w, h }))
-            .collect::<Option<_>>()
-            .ok_or(Error::InvalidPdf)?;
-        if pages.is_empty() {
-            return Err(Error::InvalidPdf);
-        }
-
-        let meta = |tag: &str| document.meta(tag);
-        let permissions = document.permissions();
-
-        let info = DocInfo {
-            id,
-            path: path.display().to_string(),
-            page_count: pages.len() as u32,
-            title: meta("Title"),
-            author: meta("Author"),
-            subject: meta("Subject"),
-            creator: meta("Creator"),
-            producer: meta("Producer"),
-            can_copy: permissions & PERMISSION_COPY != 0,
-            can_print: permissions & (PERMISSION_PRINT | PERMISSION_PRINT_HIGH_QUALITY) != 0,
-            has_outline: document.first_bookmark().is_some(),
-            pages,
-        };
-
+        let info = describe(id, path, &document)?;
         let doc = OpenDoc {
             pages: VecDeque::new(),
             text: VecDeque::new(),
@@ -443,6 +437,109 @@ impl<'a> Worker<'a> {
         Ok(info)
     }
 
+    fn edit_pages(&mut self, id: DocId, edit: PageEdit) -> Result<DocInfo> {
+        let lib = self.lib;
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        let count = doc.page_count;
+        // Check everything first, so a refused request changes nothing.
+        let insert = match &edit {
+            PageEdit::Rotate { pages, .. } => {
+                check_pages(pages, count)?;
+                None
+            }
+            PageEdit::Delete { pages } => {
+                check_pages(pages, count)?;
+                if pages.len() as u32 >= count {
+                    return Err(Error::BadRequest("a document needs at least one page".into()));
+                }
+                None
+            }
+            PageEdit::Move { pages, to } => {
+                check_pages(pages, count)?;
+                if *to > count - pages.len() as u32 {
+                    return Err(Error::BadRequest("the pages cannot be moved there".into()));
+                }
+                None
+            }
+            PageEdit::Insert { path, password, at } => {
+                if *at > count {
+                    return Err(Error::PageOutOfRange(*at));
+                }
+                let path = Path::new(path);
+                let other = Document::open(lib, path, password.as_deref()).map_err(|e| match e {
+                    OpenError::Password => Error::PasswordRequired,
+                    OpenError::Format => Error::InvalidPdf,
+                    OpenError::Security => Error::UnsupportedSecurity,
+                    OpenError::File => Error::Io(path.display().to_string()),
+                    OpenError::Other => Error::Engine("the file to insert could not be opened".into()),
+                })?;
+                Some(other)
+            }
+        };
+
+        // Loaded pages and cached text belong to the old page order.
+        doc.pages.clear();
+        doc.text.clear();
+        doc.search_text.clear();
+
+        let ok = match &edit {
+            PageEdit::Rotate { pages, turns } => {
+                for &index in pages {
+                    let page = doc.document.load_page(index).ok_or_else(|| Error::Engine(format!("page {} could not be read", index + 1)))?;
+                    page.set_turns((i32::from(page.turns()) + turns).rem_euclid(4) as u8);
+                }
+                true
+            }
+            PageEdit::Delete { pages } => {
+                // From the back, so earlier page numbers stay valid.
+                let mut order = pages.clone();
+                order.sort_unstable_by(|a, b| b.cmp(a));
+                for index in order {
+                    doc.document.delete_page(index);
+                }
+                true
+            }
+            PageEdit::Move { pages, to } => doc.document.move_pages(pages, *to),
+            PageEdit::Insert { at, .. } => {
+                let other = insert.as_ref().unwrap();
+                let all: Vec<u32> = (0..other.page_count()).collect();
+                !all.is_empty() && doc.document.import_pages(other, &all, *at)
+            }
+        };
+        drop(insert);
+
+        let info = describe(id, &doc.path, &doc.document)?;
+        doc.page_count = info.page_count;
+        if !ok {
+            return Err(Error::Engine("the pages could not be changed".into()));
+        }
+        Ok(info)
+    }
+
+    fn extract_pages(&mut self, id: DocId, pages: &[u32], target: &Path) -> Result<()> {
+        let doc = self.docs.get(&id).ok_or(Error::UnknownDocument)?;
+        check_pages(pages, doc.page_count)?;
+        if target == doc.path {
+            return Err(Error::BadRequest("choose a different file name from the open document".into()));
+        }
+        let name = target.file_name().ok_or_else(|| Error::BadRequest("the save location is not a file".into()))?;
+        let io = |e: std::io::Error| Error::Io(format!("{}: {e}", target.display()));
+        let copy = Document::new_empty(self.lib).ok_or_else(|| Error::Engine("could not start a new document".into()))?;
+        if !copy.import_pages(&doc.document, pages, 0) || copy.page_count() != pages.len() as u32 {
+            return Err(Error::Engine("the pages could not be copied".into()));
+        }
+        let temp = target.with_file_name(format!(".{}.{}.saving", name.to_string_lossy(), std::process::id()));
+        let written = std::fs::File::create(&temp).map_err(io).and_then(|file| {
+            let file = copy.save(file).map_err(|()| Error::Io(format!("{}: could not write the file", target.display())))?;
+            file.sync_all().map_err(io)
+        });
+        if let Err(e) = written.and_then(|()| std::fs::rename(&temp, target).map_err(io)) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e);
+        }
+        Ok(())
+    }
+
     fn tile(&mut self, req: TileRequest) -> Result<Tile> {
         if req.w == 0 || req.h == 0 || req.w > MAX_TILE_EDGE || req.h > MAX_TILE_EDGE {
             return Err(Error::BadRequest(format!("tile size {}x{}", req.w, req.h)));
@@ -473,6 +570,51 @@ impl<'a> Worker<'a> {
         }
         Ok(Tile { w: req.w, h: req.h, rgba })
     }
+}
+
+/// Reads a document's page sizes and properties.
+fn describe(id: DocId, path: &Path, document: &Document) -> Result<DocInfo> {
+    let page_count = document.page_count();
+    let pages: Vec<PageSize> = (0..page_count)
+        .map(|i| document.page_size(i).map(|(w, h)| PageSize { w, h }))
+        .collect::<Option<_>>()
+        .ok_or(Error::InvalidPdf)?;
+    if pages.is_empty() {
+        return Err(Error::InvalidPdf);
+    }
+    let meta = |tag: &str| document.meta(tag);
+    let permissions = document.permissions();
+    Ok(DocInfo {
+        id,
+        path: path.display().to_string(),
+        page_count: pages.len() as u32,
+        title: meta("Title"),
+        author: meta("Author"),
+        subject: meta("Subject"),
+        creator: meta("Creator"),
+        producer: meta("Producer"),
+        can_copy: permissions & PERMISSION_COPY != 0,
+        can_print: permissions & (PERMISSION_PRINT | PERMISSION_PRINT_HIGH_QUALITY) != 0,
+        has_outline: document.first_bookmark().is_some(),
+        pages,
+    })
+}
+
+/// Checks a list of page numbers: in range, no repeats, not empty.
+fn check_pages(pages: &[u32], page_count: u32) -> Result<()> {
+    if pages.is_empty() {
+        return Err(Error::BadRequest("no pages were chosen".into()));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for &page in pages {
+        if page >= page_count {
+            return Err(Error::PageOutOfRange(page));
+        }
+        if !seen.insert(page) {
+            return Err(Error::BadRequest(format!("page {} was chosen twice", page + 1)));
+        }
+    }
+    Ok(())
 }
 
 fn extract_text(page: &Page, geometry: &PageGeometry) -> Result<PageText> {

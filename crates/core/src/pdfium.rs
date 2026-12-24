@@ -140,9 +140,9 @@ unsafe extern "C" fn write_block(this: *mut FPDF_FILEWRITE, data: *const c_void,
 pub struct Document<'a> {
     lib: Lib<'a>,
     handle: FPDF_DOCUMENT,
-    // Kept alive for as long as PDFium may read from the file.
-    _access: Box<FPDF_FILEACCESS>,
-    _source: Box<FileSource>,
+    // Kept alive for as long as PDFium may read from the file. A document made from
+    // scratch has no file behind it.
+    _file: Option<(Box<FPDF_FILEACCESS>, Box<FileSource>)>,
 }
 
 impl<'a> Document<'a> {
@@ -168,7 +168,31 @@ impl<'a> Document<'a> {
                 _ => OpenError::Other,
             });
         }
-        Ok(Document { lib, handle, _access: access, _source: source })
+        Ok(Document { lib, handle, _file: Some((access, source)) })
+    }
+
+    /// A new document with no pages, to copy pages into.
+    pub fn new_empty(lib: Lib<'a>) -> Option<Self> {
+        let handle = unsafe { lib.FPDF_CreateNewDocument() };
+        (!handle.is_null()).then_some(Document { lib, handle, _file: None })
+    }
+
+    /// Removes a page. Any `Page` loaded from this document must be dropped first.
+    pub fn delete_page(&self, index: u32) {
+        unsafe { self.lib.FPDFPage_Delete(self.handle, index as c_int) };
+    }
+
+    /// Moves pages so that they sit together, in the order given, starting at `to` in
+    /// the resulting document.
+    pub fn move_pages(&self, pages: &[u32], to: u32) -> bool {
+        let indices: Vec<c_int> = pages.iter().map(|p| *p as c_int).collect();
+        unsafe { self.lib.FPDF_MovePages(self.handle, indices.as_ptr(), indices.len() as c_ulong, to as c_int) != 0 }
+    }
+
+    /// Copies pages of another document into this one, before page `at`.
+    pub fn import_pages(&self, from: &Document, pages: &[u32], at: u32) -> bool {
+        let indices: Vec<c_int> = pages.iter().map(|p| *p as c_int).collect();
+        unsafe { self.lib.FPDF_ImportPagesByIndex(self.handle, from.handle, indices.as_ptr(), indices.len() as c_ulong, at as c_int) != 0 }
     }
 
     pub fn page_count(&self) -> u32 {
@@ -382,6 +406,11 @@ impl<'a> Page<'a> {
     /// Clockwise quarter turns applied when the page is shown.
     pub fn turns(&self) -> u8 {
         (unsafe { self.lib.FPDFPage_GetRotation(self.handle) }.rem_euclid(4)) as u8
+    }
+
+    /// Sets how the page is turned when shown, in clockwise quarter turns.
+    pub fn set_turns(&self, turns: u8) {
+        unsafe { self.lib.FPDFPage_SetRotation(self.handle, c_int::from(turns % 4)) };
     }
 
     /// The visible page box in user space.
