@@ -378,6 +378,15 @@ fn join_runs(runs: &mut Vec<Run>, more: &[Run]) {
     }
 }
 
+/// Whether a line is set in a typewriter font: commands and code, where each line is
+/// its own and must never run into the next.
+fn typewriter(piece: &Piece) -> bool {
+    piece.runs.iter().all(|r| {
+        let name = r.font.to_ascii_lowercase();
+        ["courier", "mono", "consolas", "menlo", "typewriter"].iter().any(|k| name.contains(k))
+    })
+}
+
 /// Turns a block of lines into a text box holding paragraphs.
 fn text_box(block: &[Piece]) -> TextBox {
     let first = &block[0];
@@ -404,7 +413,7 @@ fn text_box(block: &[Piece]) -> TextBox {
                 let short = prev.x1 + first_word + size * 0.3 < right;
                 let body = if group.len() >= 2 { group[1].x0 } else { piece.x0 };
                 let moved = (piece.x0 - body).abs() > size * 0.5;
-                if centred || flush_right {
+                if centred || flush_right || typewriter(piece) || typewriter(prev) {
                     // Lines set to the middle or the right each keep their own line:
                     // they are as often the cells of a table as a sentence.
                     false
@@ -428,6 +437,11 @@ fn text_box(block: &[Piece]) -> TextBox {
             let mut runs = Vec::new();
             for line in lines {
                 join_runs(&mut runs, &line.runs);
+            }
+            // Word sets type in half points. Rounding down keeps a line from growing
+            // wider than the room it had.
+            for run in &mut runs {
+                run.size = ((run.size * 2.0 + 0.05).floor() / 2.0).max(1.0);
             }
             let body = if lines.len() >= 2 { lines[1..].iter().map(|p| p.x0).fold(f32::MAX, f32::min) } else { lines[0].x0 };
             let justified = lines.len() >= 3 && lines[..lines.len() - 1].iter().all(|p| right - p.x1 < 1.5);
@@ -785,6 +799,15 @@ mod tests {
             texts(&boxes_of(&p, &[])),
             vec![vec!["The type plate holds extensive prod\u{AD}uct information for you.".to_owned(), "Stick the label where it is easily found again for later use, please.".to_owned()]]
         );
+    }
+
+    #[test]
+    fn lines_of_code_each_keep_their_own_line() {
+        let mut lines = vec![line("uv run python -m app.cli create-user --email YOU", 50.0, 100.0, 9.3), line("--name Valentine --role admin and then some more", 50.0, 111.0, 9.3)];
+        lines.iter_mut().flatten().for_each(|g| g.font = "Courier".into());
+        let boxes = boxes_of(&page(lines), &[]);
+        assert_eq!(texts(&boxes), vec![vec!["uv run python -m app.cli create-user --email YOU".to_owned(), "--name Valentine --role admin and then some more".to_owned()]]);
+        assert_eq!(boxes[0].paragraphs[0].runs[0].size, 9.0);
     }
 
     #[test]
