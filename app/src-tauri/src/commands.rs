@@ -62,10 +62,16 @@ pub async fn new_window(app: tauri::AppHandle, path: Option<String>) -> Result<(
             }
         }
     }
-    tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(address.into()))
+    let window = tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(address.into()))
         .title("PDF Reader")
         .inner_size(1200.0, 850.0)
-        .min_inner_size(480.0, 360.0)
+        .min_inner_size(480.0, 360.0);
+    // On Windows a trackpad pinch only reaches the page when the web view's own zoom
+    // is switched on; the page then takes the pinch for itself (see main.tsx). The
+    // first window gets the same setting from tauri.windows.conf.json.
+    #[cfg(windows)]
+    let window = window.zoom_hotkeys_enabled(true);
+    window
         .build()
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -147,6 +153,30 @@ pub async fn render_tile(
     let result = blocking(move || engine.render_tile(request, priority, token)).await;
     release(&state, ticket);
     result.map(|tile| Response::new(tile.rgba))
+}
+
+/// Adds a line to a small diagnostics file in the temporary folder of this computer.
+/// Nothing leaves the machine; the file helps track down faults seen on one PC only.
+#[tauri::command]
+pub fn note(text: String) {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join("pdf-reader-working");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let file = dir.join("diagnostics.log");
+    // Start again rather than grow without end.
+    if std::fs::metadata(&file).map(|m| m.len() > 512 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&file);
+    }
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line: String = text.chars().filter(|c| !c.is_control()).take(600).collect();
+    if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+        let _ = writeln!(out, "{seconds} {} {line}", env!("CARGO_PKG_VERSION"));
+    }
 }
 
 /// Abandons queued work the interface no longer needs, such as tiles scrolled out of view.

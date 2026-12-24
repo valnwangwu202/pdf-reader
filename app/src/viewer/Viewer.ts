@@ -128,6 +128,8 @@ interface Tile {
   canvas: HTMLCanvasElement;
   loaded: boolean;
   ticket: number | null;
+  /** Gives back the drawing slot of a request that is no longer wanted. */
+  release?: () => void;
 }
 
 interface TileLayer {
@@ -168,6 +170,10 @@ const MAX_IN_FLIGHT = 3;
 const MOUNT_MARGIN = 1;
 /** Pause after the last zoom step before re-rendering, so a pinch does not render every step. */
 const ZOOM_SETTLE_MS = 90;
+/** How long one sharp piece of a page may take before it is given up and asked for again. */
+const TILE_PATIENCE_MS = 8_000;
+/** How often the page on screen is checked for pieces that are still not sharp. */
+const TILE_CHECK_MS = 1_500;
 
 export class Viewer {
   readonly root: HTMLDivElement;
@@ -185,6 +191,11 @@ export class Viewer {
   private settleTimer = 0;
   private holdTilesUntil = 0;
   private inFlight = 0;
+  private tileFailures = 0;
+  private holdTimer = 0;
+  private sharpAt = performance.now();
+  private blurNoted = false;
+  private checkTimer = 0;
   private suspended = false;
   private destroyed = false;
   private readonly resizeObserver: ResizeObserver;
@@ -252,6 +263,8 @@ export class Viewer {
     this.resizeObserver = new ResizeObserver(() => this.onResize());
     this.resizeObserver.observe(this.root);
     this.watchPixelRatio();
+    // A safety net: whatever went wrong before, a page left blurry is asked for again.
+    this.checkTimer = window.setInterval(() => this.checkSharp(), TILE_CHECK_MS);
 
     this.applyFit();
     this.relayout();
@@ -269,6 +282,8 @@ export class Viewer {
     this.stopStore?.();
     cancelAnimationFrame(this.frame);
     clearTimeout(this.settleTimer);
+    clearTimeout(this.holdTimer);
+    clearInterval(this.checkTimer);
     clearInterval(this.autoScrollTimer);
     this.resizeObserver.disconnect();
     this.dprQuery?.removeEventListener("change", this.onPixelRatioChange);
@@ -880,6 +895,7 @@ export class Viewer {
         if (tile.ticket !== null) tickets.push(tile.ticket);
         tile.canvas.remove();
         layer.tiles.delete(key);
+        tile.release?.();
       }
     }
     this.backend.cancel(tickets);
@@ -887,7 +903,13 @@ export class Viewer {
 
   /** Works out which tiles are wanted and starts as many renders as allowed. */
   private pumpTiles(): void {
-    if (performance.now() < this.holdTilesUntil) return;
+    const wait = this.holdTilesUntil - performance.now();
+    if (wait > 0) {
+      // Come back when the pause is over, whatever else happens in between.
+      clearTimeout(this.holdTimer);
+      this.holdTimer = window.setTimeout(() => this.schedule(), wait + 5);
+      return;
+    }
     const dpr = window.devicePixelRatio;
     const viewTop = this.root.scrollTop;
     const viewLeft = this.root.scrollLeft;
@@ -939,6 +961,7 @@ export class Viewer {
           tile.canvas.width = 0;
           tile.canvas.remove();
           layer.tiles.delete(key);
+          tile.release?.();
         }
       }
       this.backend.cancel(tickets);
@@ -975,25 +998,99 @@ export class Viewer {
     layer.tiles.set(key, tile);
     this.inFlight++;
 
+    // A request that never comes back must not hold one of the few drawing slots for good.
+    let settled = false;
+    const settle = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(watchdog);
+      this.inFlight--;
+      // On the next frame: this can be called while the tiles are being worked out.
+      if (!this.destroyed && !this.suspended) this.schedule();
+    };
+    tile.release = settle;
+    const fail = (why: string): void => {
+      if (layer.tiles.get(key) === tile) {
+        layer.tiles.delete(key);
+        this.tileTrouble(view.index, spec, layer.scale, why);
+      }
+      canvas.width = 0;
+    };
+    const watchdog = window.setTimeout(() => {
+      this.backend.cancel([ticket]);
+      fail(`no answer after ${TILE_PATIENCE_MS / 1000} s`);
+      settle();
+    }, TILE_PATIENCE_MS);
+
     this.backend
       .renderTile({ doc: this.doc.id, page: view.index, scale: layer.scale, x: spec.x, y: spec.y, w: spec.w, h: spec.h }, false, ticket)
       .then((buffer) => {
-        if (layer.tiles.get(key) !== tile) return; // no longer wanted
+        if (settled || layer.tiles.get(key) !== tile) return; // no longer wanted
         const pixels = new Uint8ClampedArray(buffer);
-        if (pixels.length !== spec.w * spec.h * 4) return;
+        if (pixels.length !== spec.w * spec.h * 4) {
+          fail(`got ${pixels.length} bytes for a ${spec.w} x ${spec.h} tile`);
+          return;
+        }
         canvas.getContext("2d")!.putImageData(new ImageData(pixels, spec.w, spec.h), 0, 0);
         tile.loaded = true;
         tile.ticket = null;
         layer.el.appendChild(canvas);
+        this.tileFailures = 0;
         this.retireStale(view);
       })
-      .catch(() => {
-        if (layer.tiles.get(key) === tile) layer.tiles.delete(key);
+      .catch((error: unknown) => {
+        const kind = (error as { kind?: string } | null)?.kind;
+        // Scrolled away or zoomed before it was drawn: not a fault.
+        if (kind === "cancelled" || layer.tiles.get(key) !== tile) {
+          if (layer.tiles.get(key) === tile) layer.tiles.delete(key);
+          return;
+        }
+        fail(describeError(error));
       })
-      .finally(() => {
-        this.inFlight--;
-        if (!this.destroyed && !this.suspended) this.pumpTiles();
-      });
+      .finally(settle);
+  }
+
+  /** Looks for pages on screen that have stayed blurry, asks for them again and, the
+   *  first time, writes what it saw to the diagnostics file. */
+  private checkSharp(): void {
+    if (this.destroyed || this.suspended || this.root.clientWidth === 0) return;
+    let waiting = 0;
+    const pages: string[] = [];
+    for (const view of this.pages.values()) {
+      const tiles = view.layer ? [...view.layer.tiles.values()] : [];
+      const loaded = tiles.filter((t) => t.loaded).length;
+      if (view.stale || tiles.length > loaded) waiting++;
+      pages.push(`${view.index + 1}:${view.layer ? `${loaded}/${tiles.length}` : "none"}${view.stale ? "+old" : ""}`);
+    }
+    const blank = [...this.pages.values()].every((view) => !view.layer || view.layer.tiles.size === 0);
+    const now = performance.now();
+    if (waiting === 0 && !(blank && this.pages.size > 0)) {
+      this.sharpAt = now;
+      return;
+    }
+    if (now - this.sharpAt > 4000 && !this.blurNoted) {
+      this.blurNoted = true;
+      this.backend.note(
+        `blurry for ${Math.round((now - this.sharpAt) / 1000)} s: in flight ${this.inFlight}, pause ${Math.round(this.holdTilesUntil - now)} ms, failures ${this.tileFailures}, ` +
+          `zoom ${this.zoom.toFixed(3)}, fit ${this.fit}, screen scale ${window.devicePixelRatio}, view ${this.root.clientWidth} x ${this.root.clientHeight}, ` +
+          `scroll ${Math.round(this.root.scrollLeft)},${Math.round(this.root.scrollTop)}, pages ${pages.join(" ")}, file ${this.doc.path}`,
+      );
+    }
+    if (this.inFlight === 0) this.schedule();
+  }
+
+  /** A sharp piece of a page could not be drawn. Says so in the diagnostics file and
+   *  tries again after a pause that grows, so a lasting fault cannot spin the processor. */
+  private tileTrouble(page: number, spec: TileSpec, scale: number, why: string): void {
+    this.tileFailures++;
+    if (this.tileFailures <= 5 || this.tileFailures % 50 === 0) {
+      this.backend.note(
+        `tile failed (${this.tileFailures}): ${why}; page ${page + 1}, x ${spec.x}, y ${spec.y}, ${spec.w} x ${spec.h}, scale ${scale.toFixed(3)}, ` +
+          `zoom ${this.zoom.toFixed(3)}, screen scale ${window.devicePixelRatio}, file ${this.doc.path}`,
+      );
+    }
+    this.holdTilesUntil = Math.max(this.holdTilesUntil, performance.now() + Math.min(5000, 150 * this.tileFailures));
+    window.setTimeout(() => this.schedule(), Math.min(5000, 150 * this.tileFailures) + 10);
   }
 
   /** Removes the stretched old tiles once sharp ones cover what is on screen. */
@@ -2290,4 +2387,12 @@ function ordered(a: TextPoint, b: TextPoint): [TextPoint, TextPoint] {
 function rectOfCorners(points: number[]): Rect {
   const [x1, y1, x2, y2] = points as [number, number, number, number];
   return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+}
+
+function describeError(error: unknown): string {
+  if (error && typeof error === "object") {
+    const e = error as { kind?: unknown; message?: unknown };
+    return `${String(e.kind ?? "error")}: ${String(e.message ?? JSON.stringify(error))}`;
+  }
+  return String(error);
 }

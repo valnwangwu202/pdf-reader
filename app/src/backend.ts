@@ -271,6 +271,8 @@ export interface Backend {
   openDocument(path: string, password?: string): Promise<DocInfo>;
   closeDocument(doc: number): Promise<void>;
   renderTile(request: TileRequest, background: boolean, ticket: number): Promise<ArrayBuffer>;
+  /** Adds a line to the diagnostics file kept on this computer, for tracking down faults. */
+  note(text: string): void;
   cancel(tickets: number[]): void;
   pageText(doc: number, page: number): Promise<PageText>;
   pageLinks(doc: number, page: number): Promise<LinkInfo[]>;
@@ -325,6 +327,7 @@ export const backend: Backend = {
   openDocument: (path, password) => invoke("open_document", { path, password: password ?? null }),
   closeDocument: (doc) => invoke("close_document", { doc }),
   renderTile: (request, background, ticket) => invoke("render_tile", { request, background, ticket }),
+  note: (text) => void invoke("note", { text }).catch(() => undefined),
   cancel: (tickets) => {
     if (tickets.length > 0) void invoke("cancel", { tickets });
   },

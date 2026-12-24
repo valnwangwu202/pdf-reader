@@ -55,6 +55,7 @@ pub fn run() {
             commands::take_pending_files,
             commands::new_window,
             commands::suggested_files,
+            commands::note,
             commands::open_document,
             commands::close_document,
             commands::render_tile,

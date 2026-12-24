@@ -63,6 +63,21 @@ pub enum Priority {
 
 type Reply<T> = Sender<Result<T>>;
 
+/// Which waiting job to do next. Changes to a document and background work keep the
+/// order they were asked in. Work for what is on screen (drawing, reading a page's
+/// words, links and notes) only looks things up, so the newest request goes first:
+/// after a fast scroll through a long document, the page the reader stopped on is
+/// drawn before the hundreds of pages that flew past.
+fn next_job(queue: &[Job]) -> Option<usize> {
+    let first = queue.iter().map(|j| j.priority).min()?;
+    let mut same = queue.iter().enumerate().filter(|(_, j)| j.priority == first).map(|(i, _)| i);
+    if first == Priority::Visible {
+        same.last()
+    } else {
+        same.next()
+    }
+}
+
 enum Request {
     Open {
         path: PathBuf,
@@ -1302,13 +1317,20 @@ impl<'a> Worker<'a> {
                 }
             }
             queue.extend(rx.try_iter());
-            // Stable: equal priorities keep arrival order.
-            let next = queue
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, j)| j.priority)
-                .map(|(i, _)| i)
-                .unwrap();
+            // Drawing that is no longer wanted (scrolled past, zoomed away) is answered
+            // at once, so it never stands in line in front of what is on screen now.
+            let mut at = 0;
+            while at < queue.len() {
+                let abandoned = matches!(&queue[at].request, Request::Tile { cancel, .. } if cancel.is_cancelled());
+                if abandoned {
+                    if let Request::Tile { reply, .. } = queue.remove(at).request {
+                        let _ = reply.send(Err(Error::Cancelled));
+                    }
+                } else {
+                    at += 1;
+                }
+            }
+            let Some(next) = next_job(&queue) else { continue };
             let job = queue.remove(next);
             self.handle(job.request);
         }
