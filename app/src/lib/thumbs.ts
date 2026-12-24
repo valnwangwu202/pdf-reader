@@ -76,6 +76,13 @@ export async function makeThumb(backend: Backend, doc: DocInfo): Promise<string 
 }
 
 let queue: Promise<unknown> = Promise.resolve();
+let wanted = false;
+
+/** Pictures for files that are not open are only made while the Home screen is
+ *  showing, so that work never competes with drawing a document being read. */
+export function wantThumbs(on: boolean): void {
+  wanted = on;
+}
 
 /** The picture for a file that is not open: the saved one, or one made by opening the
  *  file for a moment. One file at a time, so the Home screen never slows the app. */
@@ -85,6 +92,7 @@ export function thumbOf(backend: Backend, path: string): Promise<string | null> 
   const next = queue.then(async () => {
     const again = savedThumb(path);
     if (again) return again;
+    if (!wanted) return null;
     try {
       const doc = await backend.openDocument(path);
       try {

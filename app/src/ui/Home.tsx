@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Backend } from "../backend";
 import { fileName, folderName } from "../lib/storage";
-import { thumbOf } from "../lib/thumbs";
+import { thumbOf, wantThumbs } from "../lib/thumbs";
 import { IconClose, IconLock, IconOpen } from "./icons";
 
 interface Props {
@@ -19,6 +19,10 @@ interface Props {
 /** The first screen: open a file, carry on with a recent one, or pick up a new arrival. */
 export function Home({ backend, recent, open, onOpen, onChoose, onRemove }: Props) {
   const [suggested, setSuggested] = useState<string[]>([]);
+  useEffect(() => {
+    wantThumbs(true);
+    return () => wantThumbs(false);
+  }, []);
   useEffect(() => {
     let live = true;
     void backend
