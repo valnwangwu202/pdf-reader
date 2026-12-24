@@ -501,7 +501,7 @@ fn saving_keeps_annotations_and_the_document_stays_usable() {
     let nowhere = path.with_file_name("no-such-folder").join("x.pdf");
     assert!(matches!(
         engine().save(doc, Some(nowhere)),
-        Err(Error::Io(_))
+        Err(Error::CannotSave(_))
     ));
     assert_eq!(engine().annotations(doc, 2).unwrap().len(), 1);
     engine().close(doc).unwrap();
