@@ -13,6 +13,7 @@ import {
   IconRedo,
   IconSave,
   IconStrike,
+  IconText,
   IconUnderline,
   IconUndo,
 } from "./icons";
@@ -39,6 +40,7 @@ const TOOLS: { tool: Tool; title: string; icon: ReactNode }[] = [
   { tool: "underline", title: "Underline text", icon: <IconUnderline /> },
   { tool: "strikeout", title: "Strike through text", icon: <IconStrike /> },
   { tool: "note", title: "Add a note", icon: <IconNote /> },
+  { tool: "text", title: "Type text onto the page", icon: <IconText /> },
   { tool: "pen", title: "Draw freehand", icon: <IconPen /> },
   { tool: "line", title: "Draw a line", icon: <IconLine /> },
   { tool: "arrow", title: "Draw an arrow", icon: <IconArrow /> },

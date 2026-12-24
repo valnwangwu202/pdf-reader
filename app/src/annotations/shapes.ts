@@ -75,6 +75,7 @@ export function hits(a: Annotation, x: number, y: number, slack: number): boolea
     case "squiggly":
       return a.quads.some((q) => inside(q, x, y, 0));
     case "note":
+    case "text":
       return inside(a.bounds, x, y, slack);
     case "ink": {
       const reach = a.width / 2 + slack;

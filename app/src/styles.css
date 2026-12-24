@@ -1016,3 +1016,46 @@ select:focus-visible,
   background: var(--surface-2);
   border-radius: 6px;
 }
+
+.viewer.typing,
+.viewer.typing.over-text {
+  cursor: text;
+}
+
+.text-editor {
+  position: absolute;
+  z-index: 7;
+  min-width: 80px;
+  padding: 0 1px;
+  margin: 0;
+  overflow: hidden;
+  resize: none;
+  white-space: pre;
+  font-family: Helvetica, Arial, sans-serif;
+  line-height: 1.2;
+  background: rgba(255, 255, 255, 0.94);
+  border: none;
+  outline: 1.5px dashed #1a73e8;
+  outline-offset: 1px;
+}
+
+.font-size {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.font-size select {
+  height: 26px;
+  padding: 0 6px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.annot-anchor.above .annot-popup {
+  top: auto;
+  bottom: 0;
+}

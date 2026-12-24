@@ -15,7 +15,7 @@ export const COLORS: { value: string; name: string }[] = [
 export const WIDTHS = [1, 2, 4, 8];
 
 /** Tools that share one remembered colour and width. */
-export type StyleGroup = "highlight" | "textLine" | "draw" | "note";
+export type StyleGroup = "highlight" | "textLine" | "draw" | "note" | "text";
 
 export function groupOf(tool: Tool): StyleGroup | null {
   switch (tool) {
@@ -33,6 +33,8 @@ export function groupOf(tool: Tool): StyleGroup | null {
       return "draw";
     case "note":
       return "note";
+    case "text":
+      return "text";
     default:
       return null;
   }
@@ -43,7 +45,12 @@ const DEFAULTS: Record<StyleGroup, ToolStyle> = {
   textLine: { color: "#e53935", width: 2 },
   draw: { color: "#e53935", width: 2 },
   note: { color: "#ffeb3c", width: 2 },
+  text: { color: "#1c1c1f", width: 2 },
 };
+
+/** Type sizes offered for text boxes, in points. */
+export const FONT_SIZES = [10, 12, 14, 18, 24, 36];
+export const DEFAULT_FONT_SIZE = 14;
 
 const KEY = "annotation-styles";
 
@@ -74,6 +81,7 @@ const KIND_NAMES: Record<string, string> = {
   ink: "Drawing",
   rectangle: "Rectangle",
   ellipse: "Ellipse",
+  text: "Text",
 };
 
 export function kindName(kind: string): string {

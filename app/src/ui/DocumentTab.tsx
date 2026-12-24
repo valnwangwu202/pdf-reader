@@ -344,7 +344,13 @@ export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, o
           anchor={picked.anchor}
           onColor={(color) => void store.restyle(picked.id, { color }).catch(fail)}
           onWidth={(width) => void store.restyle(picked.id, { width }).catch(fail)}
-          onComment={(text) => void store.setContents(picked.id, text).catch(fail)}
+          onFontSize={(fontSize) => void store.restyle(picked.id, { fontSize }).catch(fail)}
+          onComment={(text) => {
+            // A text box's words are part of how it is drawn; an empty one is removed.
+            if (pickedAnnotation.kind !== "text") void store.setContents(picked.id, text).catch(fail);
+            else if (text.trim() === "") void store.remove(picked.id).catch(fail);
+            else void store.restyle(picked.id, { contents: text }).catch(fail);
+          }}
           onDelete={() => void store.remove(picked.id).catch(fail)}
         />
       )}

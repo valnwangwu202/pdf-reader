@@ -46,6 +46,7 @@ const draft = (over: Partial<AnnotationDraft> = {}): AnnotationDraft => ({
   fill: null,
   opacity: 1,
   width: 2,
+  fontSize: 12,
   contents: "",
   author: "",
   ...over,

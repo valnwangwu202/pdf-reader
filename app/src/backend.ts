@@ -74,7 +74,7 @@ export interface TileRequest {
   h: number;
 }
 
-export type AnnotationKind = "highlight" | "underline" | "strikeout" | "squiggly" | "note" | "ink" | "rectangle" | "ellipse";
+export type AnnotationKind = "highlight" | "underline" | "strikeout" | "squiggly" | "note" | "ink" | "rectangle" | "ellipse" | "text";
 
 /** What is needed to create an annotation. Geometry is in points from the page's top-left. */
 export interface AnnotationDraft {
@@ -83,7 +83,7 @@ export interface AnnotationDraft {
   quads: Rect[];
   /** Ink: each stroke as a flat list of x, y pairs. */
   strokes: number[][];
-  /** Notes and shapes: where the annotation sits. */
+  /** Notes, shapes and text boxes: where the annotation sits. For text, `w` is the wrapping width (0 for none). */
   rect: Rect | null;
   /** "#rrggbb" */
   color: string;
@@ -91,7 +91,9 @@ export interface AnnotationDraft {
   opacity: number;
   /** Line width in points. */
   width: number;
-  /** The comment attached to it. */
+  /** Type size in points, for text boxes. */
+  fontSize: number;
+  /** The comment attached to it; for a text box, the text itself. */
   contents: string;
   author: string;
 }
@@ -114,6 +116,7 @@ export function draftOf(a: Annotation): AnnotationDraft {
     fill: a.fill,
     opacity: a.opacity,
     width: a.width,
+    fontSize: a.fontSize,
     contents: a.contents,
     author: a.author,
   };

@@ -245,6 +245,58 @@ describe("annotating a document", () => {
     await waitForColor(app, 0, highlight.quads[0].x + 0.8, highlight.quads[0].y + 0.8, near(YELLOW), "still highlighted");
   });
 
+  it("types text onto the page, then changes its words and size", async () => {
+    await tool(app, "text");
+    await app.clickAt(await pagePoint(app, 0, 120, 700));
+    await app.waitFor(`return document.activeElement === document.querySelector('.text-editor')`, { what: "typing box focused" });
+    await app.type(".text-editor", "Typed here");
+    await app.keys("\uE007", { ctrl: true }); // Ctrl+Enter finishes
+    await app.waitFor(`return window.__annotations.peek(0).some((a) => a.kind === 'text' && a.contents === 'Typed here')`, { what: "text box added" });
+    assert.equal(await app.run(`return document.querySelectorAll('.text-editor').length`), 0);
+    const made = (await annotations(app, 0)).find((a) => a.kind === "text");
+    assert.ok(Math.abs(made.bounds.x - 120) < 2 && made.bounds.y < 700 && made.bounds.y + made.bounds.h > 700, JSON.stringify(made.bounds));
+    assert.equal(made.fontSize, 14);
+    // The words are really on the page: some dark pixels inside the box.
+    await app.waitFor(
+      `const el = document.querySelector('.page[data-page="0"]');
+       if (el.querySelector('.page-tiles.stale')) return false;
+       const r = el.getBoundingClientRect(), s = r.width / ${A4_WIDTH}, b = arguments[0];
+       let dark = 0;
+       for (const c of el.querySelectorAll('.page-tiles canvas.tile')) {
+         const cb = c.getBoundingClientRect(), k = c.width / cb.width;
+         const x = (r.left + b.x * s - cb.left) * k, y = (r.top + b.y * s - cb.top) * k;
+         if (x < 0 || y < 0 || x >= c.width || y >= c.height) continue;
+         const d = c.getContext('2d').getImageData(x, y, Math.min(b.w * s * k, c.width - x), Math.min(b.h * s * k, c.height - y)).data;
+         for (let i = 0; i < d.length; i += 4) if (d[i] < 90 && d[i + 1] < 90 && d[i + 2] < 90) dark++;
+       }
+       return dark > 30;`,
+      { args: [made.bounds], what: "typed words drawn on the page" },
+    );
+    await shot(app, "text-box");
+
+    // Double-click to change the words.
+    await app.keys("\uE00C");
+    await app.clickAt(await pagePoint(app, 0, made.bounds.x + 10, made.bounds.y + made.bounds.h / 2), 2);
+    await app.waitFor(`return document.querySelector('.text-editor')?.value === 'Typed here'`, { what: "typing box reopened with the words" });
+    await app.type(".text-editor", " again");
+    await app.keys("\uE007", { ctrl: true });
+    await app.waitFor(`return window.__annotations.find(arguments[0])?.annotation.contents === 'Typed here again'`, { args: [made.id], what: "words changed" });
+
+    // Pick it and make it bigger from the popup.
+    await app.clickAt(await pagePoint(app, 0, made.bounds.x + 10, made.bounds.y + made.bounds.h / 2));
+    await app.waitFor(`return document.querySelector('.annot-popup-kind')?.textContent === 'Text'`, { what: "text popup" });
+    await app.run(
+      `const sel = document.querySelector('.font-size select');
+       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, '24');
+       sel.dispatchEvent(new Event('change', { bubbles: true }));`,
+    );
+    await app.waitFor(`return window.__annotations.find(arguments[0])?.annotation.fontSize === 24`, { args: [made.id], what: "bigger type" });
+    const bigger = (await annotations(app, 0)).find((a) => a.id === made.id);
+    assert.ok(bigger.bounds.h > made.bounds.h * 1.4, "the box grows with the type");
+    assert.equal(bigger.contents, "Typed here again");
+    await app.keys("\uE00C");
+  });
+
   it("asks before closing a tab with unsaved changes", async () => {
     await tool(app, "line");
     await app.drag(await pagePoint(app, 0, 100, 650), await pagePoint(app, 0, 300, 650));

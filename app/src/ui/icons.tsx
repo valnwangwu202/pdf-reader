@@ -150,3 +150,8 @@ export const IconTrash = () => (
     <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
   </Icon>
 );
+export const IconText = () => (
+  <Icon>
+    <path d="M5 6V4h14v2M12 4v16M9 20h6" />
+  </Icon>
+);

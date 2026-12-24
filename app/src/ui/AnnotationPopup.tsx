@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { COLORS, WIDTHS, kindName } from "../annotations/palette";
+import { COLORS, FONT_SIZES, WIDTHS, kindName } from "../annotations/palette";
 import type { Annotation } from "../backend";
 import { IconTrash } from "./icons";
 
@@ -10,12 +10,13 @@ interface Props {
   anchor: HTMLElement;
   onColor(color: string): void;
   onWidth(width: number): void;
+  onFontSize(size: number): void;
   onComment(text: string): void;
   onDelete(): void;
 }
 
 /** The small panel shown under a picked annotation: colour, thickness, comment, delete. */
-export function AnnotationPopup({ annotation, anchor, onColor, onWidth, onComment, onDelete }: Props) {
+export function AnnotationPopup({ annotation, anchor, onColor, onWidth, onFontSize, onComment, onDelete }: Props) {
   const [text, setText] = useState(annotation.contents);
   const saved = useRef(annotation.contents);
   const latest = useRef({ text, onComment });
@@ -88,11 +89,25 @@ export function AnnotationPopup({ annotation, anchor, onColor, onWidth, onCommen
           ))}
         </div>
       )}
+      {annotation.kind === "text" && (
+        <label className="font-size">
+          Size
+          <select value={annotation.fontSize} aria-label="Text size" onChange={(e) => onFontSize(Number(e.target.value))}>
+            {[...new Set([...FONT_SIZES, annotation.fontSize])]
+              .sort((a, b) => a - b)
+              .map((size) => (
+                <option key={size} value={size}>
+                  {size} pt
+                </option>
+              ))}
+          </select>
+        </label>
+      )}
       <textarea
         ref={box}
         className="annot-comment"
         value={text}
-        placeholder="Add a comment"
+        placeholder={annotation.kind === "text" ? "Text" : "Add a comment"}
         rows={3}
         onChange={(e) => setText(e.target.value)}
         onBlur={commit}

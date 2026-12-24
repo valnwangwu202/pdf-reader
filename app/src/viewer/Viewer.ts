@@ -49,7 +49,7 @@ export interface ViewerCallbacks {
 
 export type MarkupTool = "highlight" | "underline" | "strikeout" | "squiggly";
 export type DrawTool = "pen" | "line" | "arrow" | "rectangle" | "ellipse";
-export type Tool = "select" | MarkupTool | DrawTool | "note";
+export type Tool = "select" | MarkupTool | DrawTool | "note" | "text";
 
 export interface ToolStyle {
   /** "#rrggbb" */
@@ -154,11 +154,15 @@ export class Viewer {
   private stopStore: (() => void) | null = null;
   private tool: Tool = "select";
   private style: ToolStyle = { color: "#ffeb3c", width: 2 };
+  /** Type size for new text boxes, in points. */
+  private textSize = 14;
   private gesture: Gesture | null = null;
   private selectedId: string | null = null;
   /** The annotation under the pointer when it went down, picked on release if nothing was dragged. */
   private pressedId: string | null = null;
   private readonly popupAnchor: HTMLDivElement;
+  /** The box being typed into, for a new text box or one being changed. */
+  private editor: { el: HTMLTextAreaElement; page: number; x: number; y: number; existing: Annotation | null; fontSize: number } | null = null;
 
   constructor(
     host: HTMLElement,
@@ -203,6 +207,7 @@ export class Viewer {
   // ---- public API ---------------------------------------------------------------
 
   destroy(): void {
+    this.closeTextEditor(true);
     this.destroyed = true;
     this.stopStore?.();
     cancelAnimationFrame(this.frame);
@@ -350,6 +355,7 @@ export class Viewer {
     this.tool = tool;
     this.gesture = null;
     this.root.classList.toggle("drawing", DRAW_TOOLS.includes(tool) || tool === "note");
+    this.root.classList.toggle("typing", tool === "text");
     this.root.classList.toggle("marking", MARKUP_TOOLS.includes(tool));
     if (tool !== "select") this.selectAnnotation(null);
     for (const view of this.pages.values()) this.drawMarks(view);
@@ -657,6 +663,7 @@ export class Viewer {
     }
     this.drawOverlay(view);
     if (this.selectedId) this.placeAnchor();
+    if (this.editor?.page === view.index) this.placeEditor();
     if (view.linksLoaded) {
       void this.loadLinks(view.index).then((links) => {
         if (this.pages.get(view.index) === view) this.drawLinks(view, links);
@@ -933,7 +940,7 @@ export class Viewer {
     if (event.button !== 0) return;
     // Clicks on the scrollbars land on the scroller itself; leave those alone.
     if (event.target === this.root) return;
-    if ((event.target as Element).closest?.(".annot-anchor")) return;
+    if ((event.target as Element).closest?.(".annot-anchor, .text-editor")) return;
     if (this.beginAnnotationGesture(event)) return;
     const point = this.pointAt(event.clientX, event.clientY);
     if (!point) {
@@ -1048,9 +1055,84 @@ export class Viewer {
       fill: null,
       opacity: 1,
       width: this.style.width,
+      fontSize: 12,
       contents: "",
       author: "",
     };
+  }
+
+  // ---- typing text onto the page ------------------------------------------------
+
+  /** Opens a box to type in, at a point on a page or over an existing text box. */
+  private openTextEditor(page: number, x: number, y: number, existing: Annotation | null): void {
+    this.closeTextEditor(true);
+    const el = document.createElement("textarea");
+    el.className = "text-editor";
+    el.wrap = "off";
+    el.spellcheck = false;
+    el.value = existing?.contents ?? "";
+    el.style.color = existing?.color ?? this.style.color;
+    const fontSize = existing?.fontSize ?? this.textSize;
+    this.editor = { el, page, x, y, existing, fontSize };
+    const grow = () => {
+      el.style.width = "0";
+      el.style.height = "0";
+      el.style.width = `${el.scrollWidth + 12}px`;
+      el.style.height = `${el.scrollHeight}px`;
+    };
+    el.addEventListener("input", grow);
+    el.addEventListener("blur", () => this.closeTextEditor(true));
+    el.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        this.closeTextEditor(false);
+      } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        this.closeTextEditor(true);
+      }
+    });
+    el.addEventListener("pointerdown", (event) => event.stopPropagation());
+    this.content.appendChild(el);
+    this.placeEditor();
+    grow();
+    // Wait for the click that opened it to finish, or it would take the focus straight back.
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  }
+
+  private placeEditor(): void {
+    const e = this.editor;
+    if (!e) return;
+    const box = this.box(e.page);
+    const s = Layout.scale(this.zoom);
+    e.el.style.left = `${box.left + e.x * s}px`;
+    e.el.style.top = `${box.top + e.y * s}px`;
+    e.el.style.fontSize = `${e.fontSize * s}px`;
+  }
+
+  /** Closes the typing box, keeping what was typed unless `keep` is false. */
+  private closeTextEditor(keep: boolean): void {
+    const e = this.editor;
+    if (!e) return;
+    this.editor = null;
+    const text = e.el.value.replace(/\s+$/, "");
+    e.el.remove();
+    if (!keep || !this.store) return;
+    const fail = (error: unknown) => this.callbacks.onError?.(error);
+    if (e.existing) {
+      if (text === e.existing.contents) return;
+      if (text === "") void this.store.remove(e.existing.id).catch(fail);
+      else void this.store.restyle(e.existing.id, { contents: text }).catch(fail);
+    } else if (text !== "") {
+      const draft = { ...this.blankDraft("text"), rect: { x: e.x, y: e.y, w: 0, h: 0 }, contents: text, fontSize: e.fontSize };
+      void this.store
+        .add(e.page, draft)
+        .then((made) => this.selectAnnotation(made.id))
+        .catch(fail);
+    }
   }
 
   /** Like `locate`, but keeps the point on the given page. */
@@ -1083,6 +1165,14 @@ export class Viewer {
         .catch((e) => this.callbacks.onError?.(e));
       return true;
     }
+    if (this.tool === "text") {
+      if (!onPage) return true;
+      event.preventDefault();
+      this.setTool("select");
+      this.callbacks.onToolChange?.("select");
+      this.openTextEditor(where.page, where.x, Math.max(0, where.y - this.textSize * 0.7), null);
+      return true;
+    }
     if (DRAW_TOOLS.includes(this.tool)) {
       if (!onPage) return true;
       this.clearSelection();
@@ -1095,6 +1185,13 @@ export class Viewer {
       const hit = annotationAt(this.store.peek(where.page) ?? [], where.x, where.y, slack);
       if (hit) {
         this.pressedId = hit.id;
+        if (hit.kind === "text" && event.detail === 2) {
+          // Double-click a text box to change its words.
+          event.preventDefault();
+          this.selectAnnotation(null);
+          this.openTextEditor(where.page, hit.bounds.x, hit.bounds.y, hit);
+          return true;
+        }
         // Notes, drawings and shapes can be dragged; text markup stays with its text.
         if (hit.quads.length === 0) {
           this.clearSelection();
@@ -1151,7 +1248,7 @@ export class Viewer {
       const change: Partial<AnnotationDraft> =
         a.kind === "ink"
           ? { strokes: a.strokes.map((s) => s.map((v, i) => v + (i % 2 === 0 ? g.dx : g.dy))) }
-          : { rect: { ...a.bounds, x: a.bounds.x + g.dx, y: a.bounds.y + g.dy } };
+          : { rect: { ...(a.rect ?? a.bounds), x: a.bounds.x + g.dx, y: a.bounds.y + g.dy } };
       if (view) this.keepPending(view, this.shapeFor({ ...draftOf(a), ...change }));
       void this.store
         .restyle(a.id, change)
@@ -1283,8 +1380,17 @@ export class Viewer {
     const box = this.box(found.page);
     const s = Layout.scale(this.zoom);
     const r = found.annotation.bounds;
-    this.popupAnchor.style.left = `${box.left + r.x * s}px`;
-    this.popupAnchor.style.top = `${box.top + (r.y + r.h) * s + 8}px`;
+    // Keep the popup inside the window: above the annotation when there is no room
+    // below it, and pulled in from the right edge.
+    const POPUP_W = 240;
+    const POPUP_H = 250;
+    const below = box.top + (r.y + r.h) * s + 8;
+    const above = box.top + r.y * s - 8;
+    const flip = below - this.root.scrollTop + POPUP_H > this.root.clientHeight && above - this.root.scrollTop > POPUP_H;
+    const maxLeft = this.root.scrollLeft + this.root.clientWidth - POPUP_W;
+    this.popupAnchor.classList.toggle("above", flip);
+    this.popupAnchor.style.left = `${Math.max(this.root.scrollLeft + 4, Math.min(box.left + r.x * s, maxLeft))}px`;
+    this.popupAnchor.style.top = `${flip ? above : below}px`;
     if (this.popupAnchor.parentElement !== this.content) this.content.appendChild(this.popupAnchor);
   }
 
