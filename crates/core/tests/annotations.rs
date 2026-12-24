@@ -761,3 +761,32 @@ fn text_boxes_read_upright_on_rotated_pages() {
     }
     engine().close(doc).unwrap();
 }
+
+#[test]
+fn a_note_is_drawn_in_its_own_colour() {
+    let path = copy_of("basic.pdf", "note-colour");
+    let doc = engine().open(&path, None).unwrap().id;
+    let mut seen = Vec::new();
+    for (i, colour) in ["#1e6fd9", "#2e9e4f", "#d93025"].iter().enumerate() {
+        let mut d = draft(AnnotationKind::Note, colour);
+        d.rect = Some(Rect { x: 300.0, y: 300.0 + 60.0 * i as f32, w: 0.0, h: 0.0 });
+        let note = engine().add_annotation(doc, 0, d, None).unwrap();
+        assert_eq!(&note.draft.color, colour);
+        // Somewhere on the note the paper is covered by its colour.
+        let mut found = [255u8; 3];
+        for dy in 2..(note.bounds.h as i32 - 1) {
+            for dx in 2..(note.bounds.w as i32 - 1) {
+                let c = color_at(doc, 0, note.bounds.x + dx as f32, note.bounds.y + dy as f32);
+                if c.iter().map(|v| *v as i32).sum::<i32>() < found.iter().map(|v| *v as i32).sum::<i32>() && c.iter().max().unwrap() - c.iter().min().unwrap() > 60 {
+                    found = c;
+                }
+            }
+        }
+        seen.push(found);
+    }
+    println!("{seen:?}");
+    assert!(seen[0][2] > seen[0][0] + 60, "the first is blue: {seen:?}");
+    assert!(seen[1][1] > seen[1][0] + 40, "the second is green: {seen:?}");
+    assert!(seen[2][0] > seen[2][2] + 60, "the third is red: {seen:?}");
+    engine().close(doc).unwrap();
+}

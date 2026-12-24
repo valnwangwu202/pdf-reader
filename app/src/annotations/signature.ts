@@ -1,5 +1,5 @@
 // A hand-drawn signature: kept on this computer, and stamped onto pages as ink.
-import { simplifyStroke } from "./shapes";
+import { simplifyStroke, smoothStroke } from "./shapes";
 
 /** Strokes scaled so the signature is 1 wide and `aspect` tall; each is x, y, x, y, ... */
 export interface Signature {
@@ -45,7 +45,8 @@ export function place(signature: Signature, cx: number, cy: number, pageW: numbe
   const height = width * signature.aspect;
   const left = Math.min(Math.max(cx - width / 2, margin), pageW - margin - width);
   const top = Math.min(Math.max(cy - height / 2, margin), pageH - margin - height);
-  return signature.strokes.map((s) => s.map((v, i) => (i % 2 === 0 ? left : top) + v * width));
+  // Rounded here, so the signature on the page is curves and not a chain of straight lines.
+  return signature.strokes.map((s) => smoothStroke(s).map((v, i) => (i % 2 === 0 ? left : top) + v * width));
 }
 
 export function loadSignature(): Signature | null {

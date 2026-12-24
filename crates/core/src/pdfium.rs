@@ -1767,6 +1767,12 @@ impl Annot<'_> {
         })
     }
 
+    /// Sets the drawing instructions the annotation is shown with, in page coordinates.
+    pub fn set_appearance(&self, content: &str) -> bool {
+        let value = wide(content);
+        unsafe { self.lib.FPDFAnnot_SetAP(self.handle, 0, value.as_ptr()) != 0 }
+    }
+
     pub fn set_string(&self, key: &str, value: &str) -> bool {
         let value = wide(value);
         unsafe {

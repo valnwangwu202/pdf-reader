@@ -120,3 +120,21 @@ export function clampRect(r: Rect, pageW: number, pageH: number): Rect {
   const h = Math.min(r.h, pageH);
   return { x: Math.min(Math.max(0, r.x), pageW - w), y: Math.min(Math.max(0, r.y), pageH - h), w, h };
 }
+
+/**
+ * Rounds the corners of a stroke (flat [x, y, x, y, ...]) by cutting each one twice,
+ * so a line kept as a few points is drawn as a curve. The ends stay where they are.
+ */
+export function smoothStroke(points: number[], rounds = 2): number[] {
+  let p = points;
+  for (let r = 0; r < rounds && p.length >= 6; r++) {
+    const out = [p[0]!, p[1]!];
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const [ax, ay, bx, by] = [p[i]!, p[i + 1]!, p[i + 2]!, p[i + 3]!];
+      out.push(ax * 0.75 + bx * 0.25, ay * 0.75 + by * 0.25, ax * 0.25 + bx * 0.75, ay * 0.25 + by * 0.75);
+    }
+    out.push(p[p.length - 2]!, p[p.length - 1]!);
+    p = out;
+  }
+  return p;
+}

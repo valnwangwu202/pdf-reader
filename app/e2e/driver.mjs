@@ -129,6 +129,11 @@ export class App {
     await call("DELETE", `/session/${this.session}/actions`);
   }
 
+  /** Makes the window this size, in pixels. */
+  async resize(width, height) {
+    await call("POST", `/session/${this.session}/window/rect`, { width, height });
+  }
+
   async screenshot() {
     return Buffer.from(await call("GET", `/session/${this.session}/screenshot`), "base64");
   }

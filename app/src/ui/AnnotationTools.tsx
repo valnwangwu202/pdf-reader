@@ -12,6 +12,7 @@ import {
   IconRect,
   IconRedo,
   IconSave,
+  IconCaret,
   IconSign,
   IconStrike,
   IconText,
@@ -55,6 +56,18 @@ export function AnnotationTools(props: Props) {
   const { tool, style } = props;
   const [open, setOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
+  /** The list of tools, shown as a drop-down when the window is too narrow for a row. */
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const toolsMenu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!toolsOpen) return;
+    const onDown = (event: PointerEvent) => {
+      if (!toolsMenu.current?.contains(event.target as Node)) setToolsOpen(false);
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    return () => window.removeEventListener("pointerdown", onDown, true);
+  }, [toolsOpen]);
+  const current = TOOLS.find((t) => t.tool === tool);
 
   // Close the colour menu when clicking anywhere else.
   useEffect(() => {
@@ -68,21 +81,60 @@ export function AnnotationTools(props: Props) {
 
   return (
     <div className="annot-tools" role="toolbar" aria-label="Annotation tools">
-      {TOOLS.map((t) => (
-        <button
-          key={t.tool}
-          className={tool === t.tool ? "tool active" : "tool"}
-          data-tool={t.tool}
-          aria-pressed={tool === t.tool}
-          title={t.title}
-          onClick={() => props.onTool(t.tool)}
-        >
-          {t.icon}
+      <div className="tools-inline">
+        {TOOLS.map((t) => (
+          <button
+            key={t.tool}
+            className={tool === t.tool ? "tool active" : "tool"}
+            data-tool={t.tool}
+            aria-pressed={tool === t.tool}
+            title={t.title}
+            onClick={() => props.onTool(t.tool)}
+          >
+            {t.icon}
+          </button>
+        ))}
+        <button className={tool === "sign" ? "tool active sign-button" : "tool sign-button"} title="Sign: draw your signature and place it" onClick={props.onSign}>
+          <IconSign />
         </button>
-      ))}
-      <button className={tool === "sign" ? "tool active sign-button" : "tool sign-button"} title="Sign: draw your signature and place it" onClick={props.onSign}>
-        <IconSign />
-      </button>
+      </div>
+      <div className="tools-menu" ref={toolsMenu}>
+        <button className={toolsOpen ? "tool tools-menu-button active" : "tool tools-menu-button"} title="Tools for marking up the page" aria-expanded={toolsOpen} onClick={() => setToolsOpen((o) => !o)}>
+          {tool === "sign" ? <IconSign /> : (current?.icon ?? <IconCursor />)}
+          <IconCaret />
+        </button>
+        {toolsOpen && (
+          <div className="tools-popover" role="menu">
+            {TOOLS.map((t) => (
+              <button
+                key={t.tool}
+                role="menuitem"
+                className={tool === t.tool ? "menu-tool active" : "menu-tool"}
+                data-menu-tool={t.tool}
+                onClick={() => {
+                  props.onTool(t.tool);
+                  setToolsOpen(false);
+                }}
+              >
+                {t.icon}
+                <span>{t.title.replace(/ \(.*\)$/, "")}</span>
+              </button>
+            ))}
+            <button
+              role="menuitem"
+              className={tool === "sign" ? "menu-tool active" : "menu-tool"}
+              data-menu-tool="sign"
+              onClick={() => {
+                props.onSign();
+                setToolsOpen(false);
+              }}
+            >
+              <IconSign />
+              <span>Sign</span>
+            </button>
+          </div>
+        )}
+      </div>
       <div className="style-menu" ref={menu}>
         <button className="tool style-button" disabled={!style} title="Colour and thickness" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
           <span className="swatch" style={{ background: style?.color ?? "transparent" }} />

@@ -666,11 +666,31 @@ export class Viewer {
     this.schedule();
   };
 
+  private lastClick = { time: 0, x: 0, y: 0 };
+  private clickCount = 0;
+
+  /** How many presses in a row this one makes at the same spot: 2 for a double-click.
+   *  Counted here because not every system fills in the count for a press, and a
+   *  double tap on a trackpad lands a few pixels apart. */
+  private countClick(event: Press): number {
+    const now = performance.now();
+    const last = this.lastClick;
+    const near = Math.hypot(event.clientX - last.x, event.clientY - last.y) < 12;
+    this.clickCount = now - last.time < 500 && near ? this.clickCount + 1 : 1;
+    this.lastClick = { time: now, x: event.clientX, y: event.clientY };
+    // Where the system does count presses, its count wins.
+    if (event.detail > 0) this.clickCount = event.detail;
+    return this.clickCount;
+  }
+
   private readonly onWheel = (event: WheelEvent): void => {
     if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
+    // A pinch on a trackpad arrives as a stream of small, fractional steps and should
+    // follow the fingers; a mouse wheel turns in big notches.
+    const pinch = event.deltaMode === 0 && (!Number.isInteger(event.deltaY) || Math.abs(event.deltaY) < 40);
     const delta = Math.max(-200, Math.min(200, event.deltaY));
-    this.setZoom(this.zoom * Math.exp(-delta * 0.002), event);
+    this.setZoom(this.zoom * Math.exp(-delta * (pinch ? 0.01 : 0.002)), event);
   };
 
   private schedule(): void {
@@ -1097,6 +1117,7 @@ export class Viewer {
     // Clicks on the scrollbars land on the scroller itself; leave those alone.
     if (event.target === this.root) return;
     if ((event.target as Element).closest?.(".annot-anchor, .text-editor, .line-editor")) return;
+    const clicks = this.countClick(event);
     if (this.beginAnnotationGesture(event)) return;
     const point = this.pointAt(event.clientX, event.clientY);
     if (!point) {
@@ -1108,12 +1129,12 @@ export class Viewer {
     if (event.shiftKey && this.selection) {
       this.selection = { anchor: this.selection.anchor, focus: point };
       this.dragging = { mode: "char", origin: [this.selection.anchor, this.selection.anchor] };
-    } else if (event.detail >= 3) {
+    } else if (clicks >= 3) {
       const [a, b] = lineAt(text, point.index);
       const origin: [TextPoint, TextPoint] = [{ page: point.page, index: a }, { page: point.page, index: b }];
       this.selection = { anchor: origin[0], focus: origin[1] };
       this.dragging = { mode: "line", origin };
-    } else if (event.detail === 2) {
+    } else if (clicks === 2) {
       const [a, b] = wordAt(text, point.index);
       const origin: [TextPoint, TextPoint] = [{ page: point.page, index: a }, { page: point.page, index: b }];
       this.selection = { anchor: origin[0], focus: origin[1] };
@@ -1647,7 +1668,9 @@ export class Viewer {
 
     const grow = () => {
       input.style.width = "0";
-      input.style.width = `${input.scrollWidth + 14}px`;
+      // Never narrower than the words being changed, so none of them show from behind.
+      const old = line ? line.rect.w * Layout.scale(this.zoom) + 4 : 0;
+      input.style.width = `${Math.max(input.scrollWidth + 14, old)}px`;
     };
     const look = () => {
       const family = state.font || line?.font || "sans-serif";
@@ -1957,7 +1980,7 @@ export class Viewer {
       const hit = annotationAt(this.store.peek(where.page) ?? [], where.x, where.y, slack);
       if (hit) {
         this.pressedId = hit.id;
-        if (hit.kind === "text" && event.detail === 2) {
+        if (hit.kind === "text" && this.clickCount === 2) {
           // Double-click a text box to change its words.
           event.preventDefault();
           this.selectAnnotation(null);
@@ -2150,6 +2173,15 @@ export class Viewer {
         if (shape) nodes.push(shape);
       } else if (g.type === "move" && g.moved) {
         const r = g.annotation.bounds;
+        // The mark itself travels with the pointer, not only its frame.
+        const ghost = this.shapeFor(g.annotation);
+        if (ghost) {
+          const carried = document.createElementNS(SVG_NS, "g");
+          carried.setAttribute("transform", `translate(${g.dx} ${g.dy})`);
+          carried.setAttribute("class", "annot-carried");
+          carried.appendChild(ghost);
+          nodes.push(carried);
+        }
         outline({ ...r, x: r.x + g.dx, y: r.y + g.dy }, 2 * px);
       }
     }

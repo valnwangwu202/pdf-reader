@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { normalise, type Signature } from "../annotations/signature";
+import { smoothStroke } from "../annotations/shapes";
 
 const PAD_W = 460;
 const PAD_H = 180;
@@ -13,9 +14,10 @@ interface Props {
   onClose(): void;
 }
 
-const pathOf = (stroke: number[], scale = 1): string => {
+const pathOf = (stroke: number[], digits = 1): string => {
+  const points = smoothStroke(stroke);
   let d = "";
-  for (let i = 0; i < stroke.length; i += 2) d += `${i === 0 ? "M" : "L"}${(stroke[i]! * scale).toFixed(1)} ${(stroke[i + 1]! * scale).toFixed(1)}`;
+  for (let i = 0; i < points.length; i += 2) d += `${i === 0 ? "M" : "L"}${points[i]!.toFixed(digits)} ${points[i + 1]!.toFixed(digits)}`;
   return d;
 };
 
@@ -77,7 +79,7 @@ export function SignatureDialog({ saved, onUse, onForget, onClose }: Props) {
         ) : (
           <svg className="signature-pad saved" viewBox={`-0.05 -0.05 1.1 ${saved!.aspect + 0.1}`}>
             {saved!.strokes.map((s, i) => (
-              <path key={i} d={pathOf(s)} style={{ strokeWidth: 0.012 }} />
+              <path key={i} d={pathOf(s, 4)} style={{ strokeWidth: 0.012 }} />
             ))}
           </svg>
         )}

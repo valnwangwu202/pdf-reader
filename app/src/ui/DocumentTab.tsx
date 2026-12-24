@@ -99,6 +99,8 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
     setView(instance.getState());
 
     const remember = () => {
+      // A tab in the background has no scroll position to read; keep what was saved.
+      if (host.current && host.current.clientHeight === 0) return;
       const state = instance.getState();
       savePosition(doc.path, { ...instance.getPosition(), zoom: state.zoom, fit: state.fit });
     };
@@ -545,6 +547,14 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
         zoom={view.zoom}
         fit={view.fit}
         sidebarOpen={sidebarOpen}
+        bookmarksOpen={sidebarOpen && panel === "bookmarks"}
+        onBookmarks={() => {
+          if (sidebarOpen && panel === "bookmarks") toggleSidebar();
+          else {
+            setPanel("bookmarks");
+            if (!sidebarOpen) toggleSidebar();
+          }
+        }}
         onToggleSidebar={toggleSidebar}
         onPage={(page) => viewer.current?.goToPage(page)}
         onZoomStep={(direction) => viewer.current?.zoomStep(direction)}

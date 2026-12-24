@@ -605,6 +605,10 @@ pub fn add(
     ) {
         ok &= annot.set_border_width(style.width);
     }
+    if draft.kind == AnnotationKind::Note {
+        // PDFium draws every note as the same yellow square; this one shows its colour.
+        ok &= annot.set_appearance(&note_icon(bounds, color));
+    }
     ok &= annot.set_string("NM", id);
     ok &= annot.set_string("M", &pdf_date_now());
     ok &= annot.set_string(STYLE_KEY, &encode_style(&style));
@@ -624,6 +628,27 @@ pub fn add(
     // readers rely on. One pixel is enough.
     page.render(1, 1, 0.01, 0.0, 0.0);
     get(page, geometry, id)
+}
+
+/// Drawing instructions for a note's icon: a small sheet in the note's colour with a
+/// darker edge and three lines of "writing".
+fn note_icon(at: pdfium::UserRect, color: [u8; 3]) -> String {
+    let (x, y, w, h) = (at.left, at.bottom, at.right - at.left, at.top - at.bottom);
+    let part = |v: u8, k: f32| f32::from(v) / 255.0 * k;
+    let [r, g, b] = color;
+    let dark = 0.55;
+    let light = (u16::from(r) * 3 + u16::from(g) * 6 + u16::from(b)) / 10 > 150;
+    let ink = if light { 0.15 } else { 1.0 };
+    let mut out = format!(
+        "q {:.3} {:.3} {:.3} rg {:.3} {:.3} {:.3} RG {:.2} w {:.2} {:.2} {:.2} {:.2} re B ",
+        part(r, 1.0), part(g, 1.0), part(b, 1.0), part(r, dark), part(g, dark), part(b, dark),
+        w * 0.06, x + w * 0.08, y + h * 0.08, w * 0.84, h * 0.84,
+    );
+    out += &format!("{ink:.2} G {:.2} w ", h * 0.07);
+    for (line, reach) in [(0.68, 0.76), (0.5, 0.76), (0.32, 0.56)] {
+        out += &format!("{:.2} {:.2} m {:.2} {:.2} l S ", x + w * 0.24, y + h * line, x + w * reach, y + h * line);
+    }
+    out + "Q"
 }
 
 pub fn remove(page: &Page, id: &str) -> Result<()> {

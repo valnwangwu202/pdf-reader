@@ -866,12 +866,15 @@ textarea.field {
 
 .modal-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 16px;
 }
 
 .modal-actions button {
+  flex: none;
+  white-space: nowrap;
   height: 32px;
   padding: 0 14px;
   border-radius: 7px;
@@ -1518,5 +1521,133 @@ textarea.field {
   }
   .tool.edit-button {
     padding: 0 8px;
+  }
+}
+
+/* Tool cursors are drawn here, dark with a light edge, because the system's own can
+   turn white on a white page when Windows is in dark mode. */
+.viewer.drawing,
+.viewer.drawing.over-text,
+.viewer.redacting,
+.viewer.redacting.over-text {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath d='M12 2v8M12 14v8M2 12h8M14 12h8' stroke='%23fff' stroke-width='3.5' stroke-linecap='round'/%3E%3Cpath d='M12 2v8M12 14v8M2 12h8M14 12h8' stroke='%23111' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") 12 12, crosshair;
+}
+.viewer.marking,
+.viewer.over-text:not(.drawing):not(.redacting):not(.editing):not(.typing) {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='24'%3E%3Cpath d='M4 3h3l1 1 1-1h3M8 4v16M4 21h3l1-1 1 1h3' fill='none' stroke='%23fff' stroke-width='3.5' stroke-linecap='round'/%3E%3Cpath d='M4 3h3l1 1 1-1h3M8 4v16M4 21h3l1-1 1 1h3' fill='none' stroke='%23111' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E") 8 12, text;
+}
+
+/* ---- a toolbar that fits any window ------------------------------------------- */
+
+.toolbar {
+  min-width: 0;
+}
+.tools-inline,
+.right-inline {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.tools-menu,
+.more-menu {
+  display: none;
+  position: relative;
+}
+.tool.tools-menu-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 44px;
+}
+.tools-popover {
+  position: absolute;
+  top: 34px;
+  left: 0;
+  z-index: 30;
+  min-width: 230px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+}
+.tools-popover.right {
+  left: auto;
+  right: 0;
+}
+.menu-tool {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  white-space: nowrap;
+  text-align: left;
+  font-size: 13px;
+}
+.menu-tool:hover {
+  background: var(--hover);
+}
+.menu-tool.active {
+  background: var(--active);
+}
+
+/* Narrower than the full row of tools: they fold into one drop-down. */
+@media (max-width: 1180px) {
+  .tools-inline {
+    display: none;
+  }
+  .tools-menu {
+    display: block;
+  }
+}
+@media (max-width: 860px) {
+  .page-step,
+  .zoom-step,
+  .bookmarks-button {
+    display: none;
+  }
+  .tool-sep {
+    margin: 0 3px;
+  }
+}
+@media (max-width: 700px) {
+  .right-inline {
+    display: none;
+  }
+  .more-menu {
+    display: block;
+  }
+  .page-count {
+    display: none;
+  }
+}
+@media (max-width: 560px) {
+  .zoom-select {
+    width: 64px;
+  }
+  .toolbar {
+    padding: 0 4px;
+  }
+}
+@media (max-width: 560px) {
+  /* Undo, redo and the colour swatch give way; Ctrl+Z and Ctrl+Y still work. */
+  .undo-button,
+  .redo-button,
+  .annot-tools > .tool-sep,
+  .toolbar > .tool-sep {
+    display: none;
+  }
+  .page-input {
+    width: 36px;
+  }
+  .tool.edit-button,
+  .tool.redact-button {
+    padding: 0 6px;
   }
 }

@@ -121,6 +121,30 @@ describe("opening a document", () => {
     await save(app, "selection");
   });
 
+  it("selects a word on a double-click that the system does not count, a few pixels apart", async () => {
+    // WebView2 on Windows reports no click count with a press, and the two taps of
+    // a trackpad never land on the same pixel.
+    const word = await pagePoint(app, 0, 86, 152);
+    await app.runAsync(
+      `const [x, y] = arguments;
+       const press = async (px, py) => {
+         for (const type of ['pointerdown', 'pointerup']) {
+           const target = document.elementFromPoint(px, py);
+           target.dispatchEvent(new PointerEvent(type, { pointerType: 'mouse', pointerId: 1, clientX: px, clientY: py, button: 0, buttons: type === 'pointerup' ? 0 : 1, bubbles: true, cancelable: true, isPrimary: true, detail: 0 }));
+           await new Promise((r) => setTimeout(r, 20));
+         }
+       };
+       await press(x + 40, y + 200);
+       await press(x, y);
+       await new Promise((r) => setTimeout(r, 80));
+       await press(x + 3, y - 2);`,
+      word.x,
+      word.y,
+    );
+    await app.waitFor(`return window.__viewer.hasSelection()`);
+    assert.equal(await selectedText(app), "report");
+  });
+
   it("selects a word on double-click and a line on triple-click", async () => {
     const word = await pagePoint(app, 0, 86, 152); // inside "report" on the second body line
     await app.clickAt(word, 2);

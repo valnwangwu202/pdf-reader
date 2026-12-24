@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { FitMode } from "../lib/layout";
 import {
   IconDown,
@@ -12,6 +12,8 @@ import {
   IconWord,
   IconSearch,
   IconSidebar,
+  IconBookmark,
+  IconMore,
   IconUp,
 } from "./icons";
 
@@ -39,6 +41,10 @@ interface Props {
   zoom: number;
   fit: FitMode;
   sidebarOpen: boolean;
+  /** True while the side panel shows the bookmarks. */
+  bookmarksOpen: boolean;
+  /** Show the document's bookmarks in the side panel, or put them away. */
+  onBookmarks(): void;
   onToggleSidebar(): void;
   onPage(page: number): void;
   onZoomStep(direction: 1 | -1): void;
@@ -63,6 +69,18 @@ export function Toolbar(props: Props) {
     else setPageText(String(page + 1));
   };
 
+  /** Lock, Word and Print fold into one menu when the window is very narrow. */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const more = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (event: PointerEvent) => {
+      if (!more.current?.contains(event.target as Node)) setMoreOpen(false);
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    return () => window.removeEventListener("pointerdown", onDown, true);
+  }, [moreOpen]);
+
   const percent = `${Math.round(zoom * 100)}%`;
   const selectValue =
     fit === "width" ? "fit-width" : fit === "page" ? "fit-page" : "custom";
@@ -76,9 +94,12 @@ export function Toolbar(props: Props) {
       >
         <IconSidebar />
       </button>
+      <button className={props.bookmarksOpen ? "tool bookmarks-button active" : "tool bookmarks-button"} onClick={props.onBookmarks} title="Bookmarks: the document's chapters">
+        <IconBookmark />
+      </button>
       <div className="tool-sep" />
       <button
-        className="tool"
+        className="tool page-step"
         onClick={() => props.onPage(page - 1)}
         disabled={page <= 0}
         title="Previous page"
@@ -86,7 +107,7 @@ export function Toolbar(props: Props) {
         <IconUp />
       </button>
       <button
-        className="tool"
+        className="tool page-step"
         onClick={() => props.onPage(page + 1)}
         disabled={page >= pageCount - 1}
         title="Next page"
@@ -111,7 +132,7 @@ export function Toolbar(props: Props) {
       <span className="page-count">of {pageCount}</span>
       <div className="tool-sep" />
       <button
-        className="tool"
+        className="tool zoom-step"
         onClick={() => props.onZoomStep(-1)}
         title="Zoom out (Ctrl+-)"
       >
@@ -144,7 +165,7 @@ export function Toolbar(props: Props) {
         ))}
       </select>
       <button
-        className="tool"
+        className="tool zoom-step"
         onClick={() => props.onZoomStep(1)}
         title="Zoom in (Ctrl++)"
       >
@@ -183,6 +204,7 @@ export function Toolbar(props: Props) {
           <span>{props.reading ? `Reading ${props.reading}` : "Read text"}</span>
         </button>
       )}
+      <div className="right-inline">
       <button className={props.locked ? "tool lock-button locked" : "tool lock-button"} onClick={props.onLock} title={props.locked ? "Protected with a password. Change or remove it" : "Protect with a password"}>
         <IconLock open={!props.locked} />
       </button>
@@ -200,6 +222,28 @@ export function Toolbar(props: Props) {
       >
         <IconPrint />
       </button>
+      </div>
+      <div className="more-menu" ref={more}>
+        <button className={moreOpen ? "tool more-button active" : "tool more-button"} title="More" aria-expanded={moreOpen} onClick={() => setMoreOpen((o) => !o)}>
+          <IconMore />
+        </button>
+        {moreOpen && (
+          <div className="tools-popover right" role="menu" onClick={() => setMoreOpen(false)}>
+            <button role="menuitem" className="menu-tool" onClick={props.onLock}>
+              <IconLock open={!props.locked} />
+              <span>{props.locked ? "Change or remove the password" : "Protect with a password"}</span>
+            </button>
+            <button role="menuitem" className="menu-tool" onClick={props.onWord}>
+              <IconWord />
+              <span>Save as a Word document</span>
+            </button>
+            <button role="menuitem" className="menu-tool" onClick={props.onPrint}>
+              <IconPrint />
+              <span>Print</span>
+            </button>
+          </div>
+        )}
+      </div>
       <button className="tool" onClick={props.onFind} title="Find (Ctrl+F)">
         <IconSearch />
       </button>

@@ -213,3 +213,23 @@ export const IconLock = ({ open }: { open?: boolean }) => (
     <path d={open ? "M9 11V7a3 3 0 0 1 6 0" : "M9 11V7a3 3 0 0 1 6 0v4"} />
   </Icon>
 );
+export const IconCaret = () => (
+  <svg className="caret" width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M1.5 3l2.500 2.500 2.500-2.500" />
+  </svg>
+);
+export const IconBookmark = () => (
+  <Icon>
+    <path d="M7 4h10v16l-5-4-5 4z" />
+  </Icon>
+);
+export const IconMore = () => (
+  <Icon>
+    <path d="M6 12h.010M12 12h.010M18 12h.010" strokeWidth="2.600" />
+  </Icon>
+);
+export const IconHome = () => (
+  <Icon>
+    <path d="M4 11l8-7 8 7M6 10v9h4v-5h4v5h4v-9" />
+  </Icon>
+);
