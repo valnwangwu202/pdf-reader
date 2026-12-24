@@ -60,6 +60,8 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
   const [findFocus, setFindFocus] = useState(0);
   const [printOpen, setPrintOpen] = useState(false);
   const [signOpen, setSignOpen] = useState(false);
+  /** Set while Save is asking where the changes should go; `problem` after a save that failed. */
+  const [saveAsk, setSaveAsk] = useState<{ problem?: string } | null>(null);
   const [lockOpen, setLockOpen] = useState(false);
   const [lockBusy, setLockBusy] = useState(false);
   const [locked, setLocked] = useState(doc.locked);
@@ -162,11 +164,13 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
         const info = await backend.saveDocument(doc.id, target);
         pagesDirty.current = false;
         store.markSaved();
+        setSaveAsk(null);
         callbacks.current.onSaved(info);
         callbacks.current.onNotice(saveAs ? "Saved a copy and switched to it." : "Saved.");
         return true;
       } catch (e) {
-        callbacks.current.onNotice(`Could not save: ${describeError(e)}`);
+        // The reason stays on screen beside the way out: saving under another name.
+        setSaveAsk({ problem: isEngineError(e) && e.kind === "io" ? "This file could not be saved here. Use Save as to keep your changes in a new file." : describeError(e) });
         return false;
       }
     },
@@ -457,10 +461,11 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
         event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement;
       const key = event.key.toLowerCase();
 
-      if (printOpen || signOpen || lockOpen) return; // a dialog has the keyboard
+      if (printOpen || signOpen || lockOpen || saveAsk) return; // a dialog has the keyboard
       if (mod && key === "s") {
         event.preventDefault();
-        if (event.shiftKey || edits.dirty) void save(event.shiftKey);
+        if (event.shiftKey) void save(true);
+        else if (edits.dirty) setSaveAsk({});
       } else if (mod && key === "p") {
         event.preventDefault();
         openPrint();
@@ -529,7 +534,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, findOpen, find, toggleSidebar, copySelection, closeFind, doc, printOpen, signOpen, lockOpen, openPrint, edits.dirty, save, store, fail]);
+  }, [active, findOpen, find, toggleSidebar, copySelection, closeFind, doc, printOpen, signOpen, lockOpen, saveAsk, openPrint, edits.dirty, save, store, fail]);
 
   return (
     <div className="doc" hidden={!active}>
@@ -581,7 +586,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
           onStyle={chooseStyle}
           onUndo={() => void store.undo().catch(fail)}
           onRedo={() => void store.redo().catch(fail)}
-          onSave={() => void save(false)}
+          onSave={() => setSaveAsk({})}
           onSign={() => setSignOpen(true)}
         />
       </Toolbar>
@@ -600,6 +605,27 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
           }}
           onDelete={() => void store.remove(picked.id).catch(fail)}
         />
+      )}
+      {saveAsk && (
+        <div className="modal-backdrop">
+          <div className="modal save-dialog" role="alertdialog" aria-label="Save" onKeyDown={(e) => e.key === "Escape" && setSaveAsk(null)}>
+            <h2>{saveAsk.problem ? "Could not save" : "Save your changes"}</h2>
+            <p className={saveAsk.problem ? "save-problem" : undefined}>
+              {saveAsk.problem ?? "Overwrite the original file with your changes, or keep the original and save a new file."}
+            </p>
+            <div className="modal-actions">
+              <button type="button" className="save-cancel" onClick={() => setSaveAsk(null)}>
+                Cancel
+              </button>
+              <button type="button" className={saveAsk.problem ? "save-overwrite" : "save-as"} onClick={() => void save(!saveAsk.problem ? true : false)}>
+                {saveAsk.problem ? "Try again" : "Save as…"}
+              </button>
+              <button type="button" autoFocus className={saveAsk.problem ? "primary save-as" : "primary save-overwrite"} onClick={() => void save(!!saveAsk.problem)}>
+                {saveAsk.problem ? "Save as…" : "Overwrite the original"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       {lockOpen && <LockDialog locked={locked} busy={lockBusy} onApply={(security) => void secure(security)} onClose={() => setLockOpen(false)} />}
       {signOpen && (

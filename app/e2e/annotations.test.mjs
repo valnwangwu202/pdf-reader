@@ -237,6 +237,7 @@ describe("annotating a document", () => {
   it("saves with Ctrl+S and has nothing left to save", async () => {
     await app.run(`window.__viewer.focus()`);
     await app.keys("s", { ctrl: true });
+    await app.click(".save-overwrite");
     await app.waitFor(`return document.querySelectorAll('.tab-dirty').length === 0`, { what: "saved" });
     assert.equal(await app.run(`return document.querySelector('.save-button').disabled`), true);
     // Still showing the same things after the save.

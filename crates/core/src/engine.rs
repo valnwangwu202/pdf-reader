@@ -1539,20 +1539,32 @@ impl<'a> Worker<'a> {
         let name = target
             .file_name()
             .ok_or_else(|| Error::BadRequest("the save location is not a file".into()))?;
-        let io = |e: std::io::Error| Error::Io(format!("{}: {e}", target.display()));
-
         // Write a complete new file beside the destination first, so a failure part-way
         // (disk full, power cut) never damages the existing file.
-        let temp = target.with_file_name(format!(
-            ".{}.{}.saving",
-            name.to_string_lossy(),
-            std::process::id()
-        ));
-        let checked = self.write_copy(id, doc, &temp, &target, security.as_ref());
-        if let Err(e) = checked.and_then(|()| std::fs::rename(&temp, &target).map_err(io)) {
+        let temp = target.with_file_name(format!(".{}.{}.saving", name.to_string_lossy(), std::process::id()));
+        let mut temp = temp;
+        let mut checked = self.write_copy(id, doc, &temp, &target, security.as_ref());
+        if matches!(checked, Err(Error::Io(_))) {
+            // The folder may not allow new files although the file itself can be
+            // written (some synced and protected folders): build the copy elsewhere.
             let _ = std::fs::remove_file(&temp);
-            return Err(e);
+            let dir = std::env::temp_dir().join("pdf-reader-working");
+            let _ = std::fs::create_dir_all(&dir);
+            temp = dir.join(format!("{}.{}.saving", name.to_string_lossy(), std::process::id()));
+            checked = self.write_copy(id, doc, &temp, &target, security.as_ref());
         }
+        let placed = checked.map_err(|e| match e {
+            Error::Io(_) => Error::CannotSave(why_not_saved(&target, None)),
+            other => other,
+        })
+        .and_then(|()| {
+            // Swapped in whole where the system allows; otherwise written over the old
+            // file, which works when another program is only looking at it.
+            std::fs::rename(&temp, &target).or_else(|_| std::fs::copy(&temp, &target).map(|_| ())).map_err(|e| Error::CannotSave(why_not_saved(&target, Some(&e))))
+        });
+        let _ = std::fs::remove_file(&temp);
+        let _ = std::fs::remove_file(temp.with_extension("second"));
+        placed?;
 
         // Carry on from the file just written, so memory and disk agree and the old
         // file is let go of. The document in memory is only replaced once that worked.
@@ -2324,6 +2336,21 @@ impl<'a> Worker<'a> {
             rgba,
         })
     }
+}
+
+/// Says in plain words why a document could not be written to `target`.
+fn why_not_saved(target: &Path, error: Option<&std::io::Error>) -> String {
+    let folder_gone = target.parent().is_some_and(|dir| !dir.as_os_str().is_empty() && !dir.is_dir());
+    let reason = if folder_gone {
+        "the folder this file was opened from is no longer there"
+    } else if error.is_some_and(|e| matches!(e.raw_os_error(), Some(32 | 33)) && cfg!(windows)) {
+        "the file is open in another program"
+    } else if target.metadata().is_ok_and(|m| m.permissions().readonly()) {
+        "the file is marked read-only"
+    } else {
+        "the file is open in another program, or its folder does not allow changes"
+    };
+    format!("This file could not be saved here: {reason}. Use Save as to keep your changes in a new file.")
 }
 
 /// Reads a document's page sizes and properties.

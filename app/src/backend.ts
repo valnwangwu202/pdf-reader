@@ -132,6 +132,7 @@ export function draftOf(a: Annotation): AnnotationDraft {
 export type EngineErrorKind =
   | "engineUnavailable"
   | "io"
+  | "cannotSave"
   | "passwordRequired"
   | "invalidPdf"
   | "unsupportedSecurity"

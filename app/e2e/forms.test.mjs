@@ -123,6 +123,7 @@ describe("filling in a form", () => {
     await app.run(`document.querySelector('.field[data-name="comments"]').select()`);
     await app.type('.field[data-name="comments"]', "Typed just before saving.");
     await app.keys("s", { ctrl: true });
+    await app.click(".save-overwrite");
     await app.waitFor(`return document.querySelectorAll('.tab-dirty').length === 0`, { what: "saved" });
     await shot(app, "form-filled");
     await app.quit();

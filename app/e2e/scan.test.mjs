@@ -67,6 +67,7 @@ describe("a scanned document", { skip: canRead ? false : "no text reader on this
   it("keeps the words when saved", async () => {
     await app.keys("\uE00C");
     await app.keys("s", { ctrl: true });
+    await app.click(".save-overwrite");
     await app.waitFor(`return window.__annotations.getSnapshot().dirty === false`, { what: "saved" });
     assert.ok((await pageText()).includes("landlord"));
     assert.equal(await app.run(`return !!document.querySelector('.read-button')`), false, "nothing left to read");

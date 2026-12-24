@@ -7,6 +7,9 @@ pub enum Error {
     EngineUnavailable(String),
     #[error("file not found or unreadable: {0}")]
     Io(String),
+    /// The document could not be written where it was asked to go; the text says why.
+    #[error("{0}")]
+    CannotSave(String),
     #[error("this file needs a password")]
     PasswordRequired,
     #[error("this file is not a valid PDF or is too damaged to open")]

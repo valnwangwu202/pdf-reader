@@ -140,3 +140,38 @@ fn an_empty_or_endless_password_is_refused() {
     assert_eq!(std::fs::read(&path).unwrap(), original, "the file was not touched");
     engine().close(info.id).unwrap();
 }
+
+#[test]
+fn a_file_that_cannot_be_written_says_why_and_keeps_the_document_open() {
+    // The folder the file came from is taken away, as happens with files opened
+    // straight from a download or a mail attachment.
+    let dir = std::env::temp_dir().join(format!("pdf-reader-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("gone.pdf");
+    std::fs::copy(fixture("basic.pdf"), &path).unwrap();
+    let info = engine().open(&path, None).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    match engine().save(info.id, None) {
+        Err(Error::CannotSave(why)) => assert!(why.contains("no longer there") && why.contains("Save as"), "{why}"),
+        other => panic!("expected a plain reason, got {other:?}"),
+    }
+    // Nothing is lost: the document can still be saved somewhere else.
+    let copy = copy_of("basic.pdf", "rescued");
+    let saved = engine().save(info.id, Some(copy.clone())).unwrap();
+    assert_eq!(saved.page_count, info.page_count);
+    engine().close(info.id).unwrap();
+
+    // A read-only file is named as such.
+    let locked = copy_of("basic.pdf", "readonly");
+    let mut perms = std::fs::metadata(&locked).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&locked, perms).unwrap();
+    let info = engine().open(&locked, None).unwrap();
+    if cfg!(windows) {
+        match engine().save(info.id, None) {
+            Err(Error::CannotSave(why)) => assert!(why.contains("read-only"), "{why}"),
+            other => panic!("expected a plain reason, got {other:?}"),
+        }
+    }
+    engine().close(info.id).unwrap();
+}

@@ -173,6 +173,7 @@ describe("blacking out parts of a PDF", () => {
 
   it("leaves nothing of it in the saved file", async () => {
     await app.keys("s", { ctrl: true });
+    await app.click(".save-overwrite");
     await app.waitFor(`return document.querySelectorAll('.tab-dirty').length === 0`, { what: "saved", timeout: 20000 });
     const parts = everythingIn(file);
     assert.equal(holds(parts, "annual"), false, "the word is nowhere in the file");

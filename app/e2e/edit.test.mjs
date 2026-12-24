@@ -165,6 +165,7 @@ describe("editing the words of a PDF", () => {
     await app.click(".edit-button");
     await app.waitFor(`return document.querySelectorAll('.edit-line').length === 0 && window.__viewer.getTool() === 'select'`, { what: "editing off" });
     await app.keys("s", { ctrl: true });
+    await app.click(".save-overwrite");
     await app.waitFor(`return window.__annotations.getSnapshot().dirty === false`, { what: "saved" });
     const text = await pageText();
     for (const words of ["Made on 6 March 2026 between the named parties", "Note:", "Lease Agreement", "DRAFT copy"]) assert.ok(text.includes(words), `${words} is in the saved file`);

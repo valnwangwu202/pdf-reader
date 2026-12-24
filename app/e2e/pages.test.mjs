@@ -150,6 +150,7 @@ describe("rearranging pages", () => {
     const first = await order(app, 4);
     await shot(app, "pages-tools");
     await app.click(".save-button");
+    await app.click(".save-overwrite");
     await app.waitFor(`return document.querySelectorAll('.tab-dirty').length === 0`, { what: "saved" });
     await app.quit();
     app = await App.launch(exe, [file]);
