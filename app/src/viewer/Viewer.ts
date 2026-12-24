@@ -1672,6 +1672,21 @@ export class Viewer {
     e.input.style.lineHeight = `${height * s}px`;
   }
 
+  /** Brings the screen in line with a page whose own words have just changed. */
+  private showTextChange(page: number, lines: TextLine[]): void {
+    this.editLines.set(page, lines);
+    // What was read for selecting and searching is stale.
+    this.text.delete(page);
+    this.textReady.delete(page);
+    this.refreshPage(page);
+    const view = this.pages.get(page);
+    if (!view) return;
+    if (this.tool === "edit") this.drawEditLines(view, lines);
+    void this.loadText(page).then(() => {
+      if (this.pages.get(page) === view) this.drawOverlay(view);
+    });
+  }
+
   /** Closes the box, making the change unless `keep` is false. */
   private closeLineEditor(keep: boolean): void {
     const e = this.lineEditor;
@@ -1700,19 +1715,13 @@ export class Viewer {
     this.editWork = this.editWork.then(async () => {
       try {
         const result = await work();
-        this.editLines.set(page, result.lines);
-        this.store?.markChanged();
-        // The words on the page changed: what was read for selecting and searching is stale.
-        this.text.delete(page);
-        this.textReady.delete(page);
-        this.refreshPage(page);
-        const view = this.pages.get(page);
-        if (view) {
-          if (this.tool === "edit") this.drawEditLines(view, result.lines);
-          void this.loadText(page).then(() => {
-            if (this.pages.get(page) === view) this.drawOverlay(view);
-          });
-        }
+        this.showTextChange(page, result.lines);
+        // Undo and Redo take the edit back and make it again, in turn with everything else.
+        const step = (redo: boolean) => async () => {
+          const changed = await this.backend.undoText(this.doc.id, redo);
+          if (changed) this.showTextChange(changed.page, changed.lines);
+        };
+        if (this.store) this.store.noteOutside(step(false), step(true), true);
         // The same family from this computer in place of the file's cut-down copy is no news.
         const sameFamily = line !== null && result.substituted?.toLowerCase() === line.font.toLowerCase();
         if (result.substituted && text !== "" && !sameFamily) {

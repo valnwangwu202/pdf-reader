@@ -286,6 +286,8 @@ export interface Backend {
   editText(doc: number, page: number, edit: TextEdit): Promise<TextEditResult>;
   addText(doc: number, page: number, text: NewText): Promise<TextEditResult>;
   fontFamilies(): Promise<string[]>;
+  /** Takes back the latest text edit (or makes it again); null when there is none. */
+  undoText(doc: number, redo: boolean): Promise<{ page: number; lines: TextLine[] } | null>;
   /** Fills in one control; returns the page's controls as they are afterwards. */
   setFormField(doc: number, page: number, index: number, change: FieldChange): Promise<FormField[]>;
   /** Changes the pages; returns the document's new shape. Nothing is written until it is saved. */
@@ -332,6 +334,7 @@ export const backend: Backend = {
   editText: (doc, page, edit) => invoke("edit_text", { doc, page, edit }),
   addText: (doc, page, text) => invoke("add_text", { doc, page, text }),
   fontFamilies: () => invoke("font_families"),
+  undoText: (doc, redo) => invoke("undo_text", { doc, redo }),
   setFormField: (doc, page, index, change) => invoke("set_form_field", { doc, page, index, change }),
   editPages: (doc, edit) => invoke("edit_pages", { doc, edit }),
   extractPages: (doc, pages, path) => invoke("extract_pages", { doc, pages, path }),

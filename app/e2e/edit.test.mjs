@@ -143,6 +143,24 @@ describe("editing the words of a PDF", () => {
     await shot(app, "edit-done");
   });
 
+  it("Undo takes an edit back and Redo makes it again", async () => {
+    const count = (await texts()).length;
+    const has = (words) => `[...document.querySelectorAll('.page[data-page="0"] .edit-line')].some((e) => e.dataset.text === '${words}')`;
+    await app.keys("z", { ctrl: true });
+    await app.waitFor(`return !${has("DRAFT copy")}`, { what: "the added words gone" });
+    assert.ok(!(await pageText()).includes("DRAFT copy"));
+    // One more step back: the deleted words return.
+    await app.keys("z", { ctrl: true });
+    await app.waitFor(`return ${has("reasonable notice.")}`, { what: "the deleted words back" });
+    assert.equal((await texts()).length, count);
+    await app.keys("y", { ctrl: true });
+    await app.waitFor(`return !${has("reasonable notice.")}`, { what: "the deletion made again" });
+    await app.click(".redo-button");
+    await app.waitFor(`return ${has("DRAFT copy")}`, { what: "the words added again" });
+    assert.equal((await texts()).length, count);
+    assert.equal(await app.run(`return window.__annotations.getSnapshot().canRedo`), false);
+  });
+
   it("saves the edits into the file", async () => {
     await app.click(".edit-button");
     await app.waitFor(`return document.querySelectorAll('.edit-line').length === 0 && window.__viewer.getTool() === 'select'`, { what: "editing off" });
@@ -151,5 +169,7 @@ describe("editing the words of a PDF", () => {
     const text = await pageText();
     for (const words of ["Made on 6 March 2026 between the named parties", "Note:", "Lease Agreement", "DRAFT copy"]) assert.ok(text.includes(words), `${words} is in the saved file`);
     assert.ok(!text.includes("Tenancy Agreement"));
+    // Text edits can be taken back until the file is saved, not after.
+    assert.equal(await app.run(`return window.__annotations.getSnapshot().canUndo`), false);
   });
 });

@@ -343,3 +343,11 @@ pub struct TextEditResult {
     /// The font the text was set in, when the line's own font could not be used.
     pub substituted: Option<String>,
 }
+
+/// What undoing or redoing a text edit did: the page it was on and its text now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextUndone {
+    pub page: u32,
+    pub lines: Vec<TextLine>,
+}

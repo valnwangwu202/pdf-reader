@@ -6,7 +6,7 @@ use std::sync::Arc;
 use pdf_core::{
     Annotation, AnnotationDraft, CancelToken, DocId, DocInfo, Error, FieldChange, FormField,
     LinkInfo, NewText, OutlineItem, PageEdit, PageText, Priority, SearchHit, SearchOptions,
-    TextEdit, TextEditResult, TextLine, TileRequest,
+    TextEdit, TextEditResult, TextLine, TextUndone, TileRequest,
 };
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
@@ -265,6 +265,13 @@ pub async fn edit_text(state: State<'_, AppState>, doc: DocId, page: u32, edit: 
 pub async fn add_text(state: State<'_, AppState>, doc: DocId, page: u32, text: NewText) -> CmdResult<TextEditResult> {
     let engine = state.engine.clone();
     blocking(move || engine.add_text(doc, page, text)).await
+}
+
+/// Takes back the latest text edit, or with `redo` makes it again.
+#[tauri::command]
+pub async fn undo_text(state: State<'_, AppState>, doc: DocId, redo: bool) -> CmdResult<Option<TextUndone>> {
+    let engine = state.engine.clone();
+    blocking(move || if redo { engine.redo_text(doc) } else { engine.undo_text(doc) }).await
 }
 
 /// The font families on this computer that text can be set in.

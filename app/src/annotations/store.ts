@@ -6,7 +6,9 @@ type Change =
   | { type: "add"; page: number; after: Annotation }
   | { type: "remove"; page: number; before: Annotation }
   | { type: "replace"; page: number; before: Annotation; after: Annotation }
-  | { type: "contents"; page: number; id: string; before: string; after: string };
+  | { type: "contents"; page: number; id: string; before: string; after: string }
+  /** A change made elsewhere (the page's own text) that knows how to take itself back. */
+  | { type: "outside"; undo: () => Promise<void>; redo: () => Promise<void>; untilSave: boolean };
 
 export interface StoreSnapshot {
   /** Bumps on every change, so interfaces know when to redraw. */
@@ -213,7 +215,19 @@ export class AnnotationStore {
     this.bump();
   }
 
+  /**
+   * Notes a change that was made outside the store, so Undo and Redo cover it in turn
+   * with everything else. With `untilSave`, it can only be taken back until the next save.
+   */
+  noteOutside(undo: () => Promise<void>, redo: () => Promise<void>, untilSave = false): void {
+    this.record({ type: "outside", undo, redo, untilSave });
+  }
+
   markSaved(): void {
+    // Some changes cannot be taken back once the file has been written.
+    this.undoStack = this.undoStack.filter((c) => !(c.type === "outside" && c.untilSave));
+    this.redoStack = this.redoStack.filter((c) => !(c.type === "outside" && c.untilSave));
+    this.edits = this.undoStack.length;
     this.otherChanges = false;
     this.savedAt = this.edits;
     this.bump();
@@ -238,6 +252,9 @@ export class AnnotationStore {
 
   private async apply(change: Change, backwards: boolean): Promise<void> {
     switch (change.type) {
+      case "outside":
+        await (backwards ? change.undo() : change.redo());
+        return;
       case "add":
       case "remove": {
         const annotation = change.type === "add" ? change.after : change.before;

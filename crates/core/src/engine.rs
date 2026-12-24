@@ -160,6 +160,7 @@ enum Request {
     TextLines { doc: DocId, page: u32, reply: Reply<Vec<TextLine>> },
     ScanPicture { doc: DocId, page: u32, reply: Reply<Option<(ocr::GrayImage, f32)>> },
     LooksScanned { doc: DocId, reply: Reply<bool> },
+    UndoText { doc: DocId, redo: bool, reply: Reply<Option<TextUndone>> },
     AddHiddenText { doc: DocId, page: u32, lines: Vec<ocr::HiddenLine>, reply: Reply<u32> },
     EditText { doc: DocId, page: u32, edit: TextEdit, reply: Reply<TextEditResult> },
     AddText { doc: DocId, page: u32, text: NewText, reply: Reply<TextEditResult> },
@@ -439,6 +440,18 @@ impl Engine {
         self.call(Priority::Interactive, |reply| Request::AddText { doc, page, text, reply })
     }
 
+    /// Takes back the latest text edit, exactly: the old words return as they were.
+    /// None when there is nothing to take back. Edits can be taken back until the
+    /// document is saved or its pages are rearranged.
+    pub fn undo_text(&self, doc: DocId) -> Result<Option<TextUndone>> {
+        self.call(Priority::Interactive, |reply| Request::UndoText { doc, redo: false, reply })
+    }
+
+    /// Makes the text edit that was last taken back once more.
+    pub fn redo_text(&self, doc: DocId) -> Result<Option<TextUndone>> {
+        self.call(Priority::Interactive, |reply| Request::UndoText { doc, redo: true, reply })
+    }
+
     /// The font families installed on this computer that text can be set in.
     pub fn font_families() -> Vec<String> {
         fonts::families()
@@ -499,8 +512,29 @@ struct OpenDoc<'a> {
     font_chars: Option<textedit::FontChars>,
     /// Fonts from this computer already put into the document, so each goes in once.
     loaded_fonts: Vec<(fontdb::ID, usize)>,
+    /// Text edits that can be taken back, oldest first, and those taken back that can
+    /// be made again. Their pages stay loaded, because the entries hold on to objects.
+    text_undo: Vec<TextChange>,
+    text_redo: Vec<TextChange>,
     document: Document<'a>,
 }
+
+/// One edit to a page's text, kept so it can be taken back exactly. In the undo list
+/// the old objects are off the page and the new one is on it; in the redo list it is
+/// the other way round.
+struct TextChange {
+    page: u32,
+    /// The objects the edit removed, each with its place in the drawing order.
+    old: Vec<(usize, usize)>,
+    /// The object the edit made, with its place.
+    new: Option<(usize, usize)>,
+    /// The rest of the line, and how far it was moved to meet the new words.
+    followers: Vec<usize>,
+    shift: (f32, f32),
+}
+
+/// How many text edits can be taken back.
+const TEXT_UNDO: usize = 200;
 
 /// Sets `wanted.text` on the page in the closest installed font, and returns the new
 /// text as it reads back, with the family used. A font whose letters do not read back
@@ -579,6 +613,7 @@ fn is_scan(loaded: &LoadedPage) -> bool {
 
 impl Drop for OpenDoc<'_> {
     fn drop(&mut self) {
+        self.forget_text_history();
         // Pages go first: their text may still be using the fonts.
         self.pages.clear();
         for (_, font) in self.loaded_fonts.drain(..) {
@@ -606,9 +641,41 @@ impl<'a> OpenDoc<'a> {
                 page,
                 geometry,
             });
-            self.pages.truncate(PAGE_CACHE);
+            // The least recently used pages go, except those an undo entry holds on to.
+            let mut at = self.pages.len();
+            while self.pages.len() > PAGE_CACHE && at > 1 {
+                at -= 1;
+                let held = self.text_undo.iter().chain(&self.text_redo).any(|c| c.page == self.pages[at].index);
+                if !held {
+                    self.pages.remove(at);
+                }
+            }
         }
         Ok(self.pages.front().unwrap())
+    }
+
+    /// Lets go of everything kept for undoing text edits. Called when the pages are
+    /// about to change under it (saving, rearranging) and when the document closes.
+    fn forget_text_history(&mut self) {
+        let detached: Vec<usize> = self
+            .text_undo
+            .drain(..)
+            .flat_map(|c| c.old.into_iter().map(|(object, _)| object).collect::<Vec<_>>())
+            .chain(self.text_redo.drain(..).filter_map(|c| c.new.map(|(object, _)| object)))
+            .collect();
+        self.document.destroy_objects(&detached);
+    }
+
+    /// Notes a text edit just made, so it can be taken back.
+    fn remember_text_change(&mut self, change: TextChange) {
+        // What was taken back before can no longer be made again.
+        let stale: Vec<usize> = self.text_redo.drain(..).filter_map(|c| c.new.map(|(object, _)| object)).collect();
+        self.document.destroy_objects(&stale);
+        self.text_undo.push(change);
+        if self.text_undo.len() > TEXT_UNDO {
+            let oldest = self.text_undo.remove(0);
+            self.document.destroy_objects(&oldest.old.iter().map(|(object, _)| *object).collect::<Vec<_>>());
+        }
     }
 
     fn text(&mut self, index: u32) -> Result<Arc<PageText>> {
@@ -783,6 +850,9 @@ impl<'a> Worker<'a> {
             Request::ScanPicture { doc, page, reply } => {
                 let _ = reply.send(self.scan_picture(doc, page));
             }
+            Request::UndoText { doc, redo, reply } => {
+                let _ = reply.send(self.undo_text(doc, redo));
+            }
             Request::LooksScanned { doc, reply } => {
                 let _ = reply.send(self.looks_scanned(doc));
             }
@@ -850,6 +920,8 @@ impl<'a> Worker<'a> {
             password: password.map(str::to_owned),
             font_chars: None,
             loaded_fonts: Vec::new(),
+            text_undo: Vec::new(),
+            text_redo: Vec::new(),
             document,
         };
         Ok((doc, info))
@@ -1048,6 +1120,10 @@ impl<'a> Worker<'a> {
         let (dx, dy) = textedit::direction(first);
         let old_reach = target.pieces.iter().map(|i| textedit::reach(&pieces[*i])).fold(f32::MIN, f32::max);
         let squeezed = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Where each old object stands in the drawing order, lowest first, for putting back.
+        let mut old: Vec<(usize, usize)> = remove.iter().filter_map(|object| loaded.page.object_index(*object).map(|index| (*object, index))).collect();
+        old.sort_by_key(|(_, index)| *index);
+        let mut new_object = None;
 
         let mut substituted = None;
         // Where the new text reaches to along the line; a deleted stretch reaches nowhere.
@@ -1081,19 +1157,57 @@ impl<'a> Worker<'a> {
             }
             if let Some(piece) = &made {
                 new_reach = textedit::reach(piece);
+                new_object = Some(piece.object);
             }
         }
-        loaded.page.remove_objects(&remove);
+        // The old objects come off the page but are kept, so the edit can be taken back.
+        loaded.page.detach_objects(&remove);
         // The rest of the line moves up or along to meet the new words.
         let by = new_reach - old_reach;
-        if !followers.is_empty() && by.abs() > 0.01 {
-            loaded.page.shift_objects(&followers, by * dx, by * dy);
+        let shift = if !followers.is_empty() && by.abs() > 0.01 { (by * dx, by * dy) } else { (0.0, 0.0) };
+        if shift != (0.0, 0.0) {
+            loaded.page.shift_objects(&followers, shift.0, shift.1);
         }
         loaded.page.generate_content();
+        let change = TextChange { page, old, new: new_object.and_then(|object| loaded.page.object_index(object).map(|index| (object, index))), followers, shift };
         let lines = textedit::lines(&loaded.page.text_pieces(), &loaded.geometry).into_iter().map(|l| l.line).collect();
+        doc.remember_text_change(change);
         doc.text.retain(|(p, _)| *p != page);
         doc.search_text.remove(&page);
         Ok(TextEditResult { lines, substituted })
+    }
+
+    fn undo_text(&mut self, id: DocId, redo: bool) -> Result<Option<TextUndone>> {
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        let Some(change) = (if redo { doc.text_redo.pop() } else { doc.text_undo.pop() }) else {
+            return Ok(None);
+        };
+        let page = change.page;
+        doc.page(page)?;
+        let loaded = doc.pages.front().unwrap();
+        let old: Vec<usize> = change.old.iter().map(|(object, _)| *object).collect();
+        if redo {
+            loaded.page.detach_objects(&old);
+            if let Some((object, index)) = change.new {
+                loaded.page.attach_object(object, index);
+            }
+            loaded.page.shift_objects(&change.followers, change.shift.0, change.shift.1);
+        } else {
+            if let Some((object, _)) = change.new {
+                loaded.page.detach_objects(&[object]);
+            }
+            // Lowest place first, so each lands where it stood.
+            for (object, index) in &change.old {
+                loaded.page.attach_object(*object, *index);
+            }
+            loaded.page.shift_objects(&change.followers, -change.shift.0, -change.shift.1);
+        }
+        loaded.page.generate_content();
+        let lines = textedit::lines(&loaded.page.text_pieces(), &loaded.geometry).into_iter().map(|l| l.line).collect();
+        if redo { doc.text_undo.push(change) } else { doc.text_redo.push(change) }
+        doc.text.retain(|(p, _)| *p != page);
+        doc.search_text.remove(&page);
+        Ok(Some(TextUndone { page, lines }))
     }
 
     fn add_text(&mut self, id: DocId, page: u32, new: NewText) -> Result<TextEditResult> {
@@ -1115,10 +1229,12 @@ impl<'a> Worker<'a> {
         let wanted = fonts::Wanted { family: &new.font, bold: new.bold, italic: new.italic, class: fonts::class_of(&new.font, false, false), text: &text };
         let color = annotations::parse_color(&new.color).unwrap_or([0, 0, 0]);
         let matrix = g.text_matrix(new.x, new.y);
-        let (_, used) = set_in_installed_font(&doc.document, &mut doc.loaded_fonts, &loaded.page, &wanted, new.size, matrix, color, None)?;
+        let (made, used) = set_in_installed_font(&doc.document, &mut doc.loaded_fonts, &loaded.page, &wanted, new.size, matrix, color, None)?;
         let substituted = (!used.eq_ignore_ascii_case(&new.font)).then_some(used);
         loaded.page.generate_content();
+        let change = TextChange { page, old: Vec::new(), new: loaded.page.object_index(made.object).map(|index| (made.object, index)), followers: Vec::new(), shift: (0.0, 0.0) };
         let lines = textedit::lines(&loaded.page.text_pieces(), &loaded.geometry).into_iter().map(|l| l.line).collect();
+        doc.remember_text_change(change);
         doc.text.retain(|(p, _)| *p != page);
         doc.search_text.remove(&page);
         Ok(TextEditResult { lines, substituted })
@@ -1335,6 +1451,7 @@ impl<'a> Worker<'a> {
         };
 
         // Loaded pages and cached text belong to the old page order.
+        doc.forget_text_history();
         doc.pages.clear();
         doc.text.clear();
         doc.search_text.clear();

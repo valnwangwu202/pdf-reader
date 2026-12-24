@@ -490,6 +490,13 @@ impl<'a> Document<'a> {
         (!font.is_null()).then_some(font as usize)
     }
 
+    /// Lets go of objects that were detached from a page and will not be put back.
+    pub fn destroy_objects(&self, objects: &[usize]) {
+        for object in objects {
+            unsafe { self.lib.FPDFPageObj_Destroy(*object as FPDF_PAGEOBJECT) };
+        }
+    }
+
     pub fn close_font(&self, font: usize) {
         unsafe { self.lib.FPDFFont_Close(font as FPDF_FONT) };
     }
@@ -1059,6 +1066,28 @@ impl<'a> Page<'a> {
             unsafe { lib.FPDFPage_InsertObject(self.handle, made) };
         }
         Some(made as usize)
+    }
+
+    /// Where an object stands in the page's drawing order.
+    pub fn object_index(&self, object: usize) -> Option<usize> {
+        let count = unsafe { self.lib.FPDFPage_CountObjects(self.handle) }.max(0);
+        (0..count).find(|i| unsafe { self.lib.FPDFPage_GetObject(self.handle, *i) } as usize == object).map(|i| i as usize)
+    }
+
+    /// Takes objects off the page but keeps them, so they can be put back (`attach_object`)
+    /// or let go of (`Document::destroy_objects`).
+    pub fn detach_objects(&self, objects: &[usize]) {
+        for object in objects {
+            unsafe { self.lib.FPDFPage_RemoveObject(self.handle, *object as FPDF_PAGEOBJECT) };
+        }
+    }
+
+    /// Puts a detached object back at a place in the drawing order.
+    pub fn attach_object(&self, object: usize, index: usize) {
+        let object = object as FPDF_PAGEOBJECT;
+        if unsafe { self.lib.FPDFPage_InsertObjectAtIndex(self.handle, object, index) } == 0 {
+            unsafe { self.lib.FPDFPage_InsertObject(self.handle, object) };
+        }
     }
 
     /// Takes objects off the page for good.

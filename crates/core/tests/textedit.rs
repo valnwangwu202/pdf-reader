@@ -281,3 +281,70 @@ fn text_on_a_turned_page_is_edited_in_place() {
     assert!((changed.rect.x - line.rect.x).abs() < 1.0 && (changed.baseline - line.baseline).abs() < 0.5);
     e.close(info.id).unwrap();
 }
+
+#[test]
+fn edits_can_be_taken_back_exactly_and_made_again() {
+    let e = engine();
+    let path = copy_of("embedded-fonts.pdf", "undo");
+    let info = e.open(&path, None).unwrap();
+    let start = e.text_lines(info.id, 0).unwrap();
+    let start_words = page_words(info.id);
+    assert_eq!(e.undo_text(info.id).unwrap(), None, "nothing to take back yet");
+
+    // Three edits: a bold word swapped (the line moves along), words deleted, words added.
+    let at = start.iter().position(|l| l.text == "Important:").unwrap();
+    let one = e.edit_text(info.id, 0, edit(start[at].rect, "Please note (really):")).unwrap().lines;
+    let two = e.edit_text(info.id, 0, edit(one[1].rect, "")).unwrap().lines;
+    let family = Engine::font_families().into_iter().next().unwrap();
+    let three = e.add_text(info.id, 0, NewText { x: 300.0, y: 60.0, text: "Stamped".into(), font: family, size: 12.0, color: "#000000".into(), bold: false, italic: false }).unwrap().lines;
+    assert_eq!((one.len(), two.len(), three.len()), (start.len(), start.len() - 1, start.len()));
+
+    // Back, one at a time, each step landing exactly on the earlier state.
+    assert_eq!(e.undo_text(info.id).unwrap(), Some(TextUndone { page: 0, lines: two.clone() }));
+    assert_eq!(e.undo_text(info.id).unwrap().unwrap().lines, one);
+    assert_eq!(e.undo_text(info.id).unwrap().unwrap().lines, start, "the first words are back as they were, own font and all");
+    assert_eq!(page_words(info.id), start_words);
+    assert_eq!(e.undo_text(info.id).unwrap(), None);
+
+    // And forward again.
+    assert_eq!(e.redo_text(info.id).unwrap().unwrap().lines, one);
+    assert_eq!(e.redo_text(info.id).unwrap().unwrap().lines, two);
+    // A new edit after going back drops what could have been made again.
+    let other = e.edit_text(info.id, 0, edit(two[0].rect, "Another title")).unwrap().lines;
+    assert_eq!(e.redo_text(info.id).unwrap(), None);
+    assert_eq!(e.undo_text(info.id).unwrap().unwrap().lines, two);
+    assert_eq!(e.redo_text(info.id).unwrap().unwrap().lines, other);
+
+    // Looking at many other pages in between does not lose the history.
+    let long = e.open(&copy_of("long.pdf", "undo"), None).unwrap();
+    for page in 0..40 {
+        e.page_text(long.id, page).unwrap();
+        e.page_text(info.id, page % info.page_count).unwrap();
+    }
+    e.close(long.id).unwrap();
+    assert_eq!(e.undo_text(info.id).unwrap().unwrap().lines, two);
+
+    // What is saved is what is on the page now; after saving there is nothing to take back.
+    e.save(info.id, None).unwrap();
+    assert_eq!(e.undo_text(info.id).unwrap(), None);
+    assert_eq!(e.text_lines(info.id, 0).unwrap().len(), two.len());
+    assert!(page_words(info.id).contains("Please note (really):"));
+    e.close(info.id).unwrap();
+}
+
+#[test]
+fn a_deletion_taken_back_can_be_made_again() {
+    // The order the app's own test goes through: several edits, then delete, then add.
+    let e = engine();
+    let info = e.open(&copy_of("embedded-fonts.pdf", "redo"), None).unwrap();
+    let start = e.text_lines(info.id, 0).unwrap();
+    let target = start.iter().find(|l| l.text == "reasonable notice.").unwrap().clone();
+    let deleted = e.edit_text(info.id, 0, edit(target.rect, "")).unwrap().lines;
+    let family = Engine::font_families().into_iter().next().unwrap();
+    let added = e.add_text(info.id, 0, NewText { x: 330.0, y: 62.0, text: "DRAFT copy".into(), font: family, size: 11.0, color: "#000000".into(), bold: false, italic: false }).unwrap().lines;
+    assert_eq!(e.undo_text(info.id).unwrap().unwrap().lines, deleted);
+    assert_eq!(e.undo_text(info.id).unwrap().unwrap().lines, start);
+    assert_eq!(e.redo_text(info.id).unwrap().unwrap().lines, deleted);
+    assert_eq!(e.redo_text(info.id).unwrap().unwrap().lines, added);
+    e.close(info.id).unwrap();
+}
