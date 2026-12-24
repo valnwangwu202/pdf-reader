@@ -351,3 +351,19 @@ pub struct TextUndone {
     pub page: u32,
     pub lines: Vec<TextLine>,
 }
+
+/// What blacking out parts of a page took away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Redacted {
+    /// Characters of text removed from the page.
+    pub characters: u32,
+    /// Pictures that were painted over in their own pixels, or removed.
+    pub pictures: u32,
+    /// Notes, highlights and other annotations removed with what they were on.
+    pub annotations: u32,
+    /// True if the page could not be changed piece by piece without risk, and was
+    /// instead turned into one picture with the areas painted black. Its words can
+    /// then no longer be selected or searched until the page's text is read again.
+    pub as_picture: bool,
+}

@@ -27,6 +27,9 @@ const FPDFBITMAP_BGRX: c_int = 3;
 const FPDFBITMAP_BGRA: c_int = 4;
 const PAGEOBJ_IMAGE: c_int = 3;
 const PAGEOBJ_PATH: c_int = 2;
+pub const OBJECT_TEXT: c_int = 1;
+pub const OBJECT_IMAGE: c_int = 3;
+pub const OBJECT_FORM: c_int = 5;
 const PDFACTION_GOTO: c_ulong = 1;
 const PDFACTION_URI: c_ulong = 3;
 const PDFDEST_VIEW_XYZ: c_ulong = 1;
@@ -692,6 +695,17 @@ pub struct TextPiece {
     pub stroke: f32,
 }
 
+/// One character as drawn on the page.
+pub struct TextChar {
+    /// The text object that draws it.
+    pub object: usize,
+    pub ch: char,
+    /// Its box, in user space.
+    pub rect: UserRect,
+    /// Where it stands on its baseline.
+    pub origin: (f32, f32),
+}
+
 /// Which font new text is set in.
 pub enum FontSource {
     /// The font of an existing text object on the page.
@@ -747,6 +761,29 @@ impl<'a> Page<'a> {
     /// Draws part of the page into a new RGBA buffer of `w` by `h` pixels. `scale` is
     /// pixels per point and (`dx`, `dy`) moves the page's top-left corner, in pixels.
     pub fn render(&self, w: i32, h: i32, scale: f32, dx: f32, dy: f32) -> Option<Vec<u8>> {
+        self.render_with(w, h, scale, dx, dy, true)
+    }
+
+    /// Draws only what the page itself holds: no annotations and no form controls.
+    pub fn render_content(&self, w: i32, h: i32, scale: f32) -> Option<Vec<u8>> {
+        self.render_with(w, h, scale, 0.0, 0.0, false)
+    }
+
+    /// Marks every object as changed, so the whole page is written out again by
+    /// `generate_content`, as it would be after any edit.
+    pub fn touch_all(&self) {
+        let lib = self.lib;
+        let count = unsafe { lib.FPDFPage_CountObjects(self.handle) }.max(0);
+        for i in 0..count {
+            let object = unsafe { lib.FPDFPage_GetObject(self.handle, i) };
+            let mut m = FS_MATRIX { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+            if !object.is_null() && unsafe { lib.FPDFPageObj_GetMatrix(object, &mut m) } != 0 {
+                unsafe { lib.FPDFPageObj_SetMatrix(object, &m) };
+            }
+        }
+    }
+
+    fn render_with(&self, w: i32, h: i32, scale: f32, dx: f32, dy: f32, extras: bool) -> Option<Vec<u8>> {
         let mut pixels = vec![0u8; w as usize * h as usize * 4];
         // SAFETY: the bitmap borrows `pixels`, which outlives it.
         let bitmap = unsafe {
@@ -780,9 +817,9 @@ impl<'a> Page<'a> {
                 self.handle,
                 &matrix,
                 &clip,
-                FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER,
+                if extras { FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER } else { FPDF_REVERSE_BYTE_ORDER },
             );
-            if !self.form.is_null() {
+            if extras && !self.form.is_null() {
                 // Form controls are drawn by the form machinery, on top of the page.
                 let (pw, ph) = self.size();
                 self.lib.FPDF_FFLDraw(
@@ -1029,6 +1066,18 @@ impl<'a> Page<'a> {
     /// A `stroke` above 0 thickens the letters with an outline of that width.
     #[allow(clippy::too_many_arguments)]
     pub fn make_text(&self, doc: &Document<'a>, font: &FontSource, nominal: f32, matrix: [f32; 6], color: [u8; 3], stroke: f32, text: &str, before: Option<usize>) -> Option<usize> {
+        self.make_text_from(doc, font, nominal, matrix, color, stroke, Ok(text), before)
+    }
+
+    /// As `make_text`, but the letters are given as the numbers the font itself knows
+    /// them by, which picks exactly the shapes an existing object used.
+    #[allow(clippy::too_many_arguments)]
+    pub fn make_text_of_codes(&self, doc: &Document<'a>, font: &FontSource, nominal: f32, matrix: [f32; 6], color: [u8; 3], stroke: f32, codes: &[u32], before: Option<usize>) -> Option<usize> {
+        self.make_text_from(doc, font, nominal, matrix, color, stroke, Err(codes), before)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_text_from(&self, doc: &Document<'a>, font: &FontSource, nominal: f32, matrix: [f32; 6], color: [u8; 3], stroke: f32, content: std::result::Result<&str, &[u32]>, before: Option<usize>) -> Option<usize> {
         let lib = self.lib;
         let font = match font {
             FontSource::SameAs(object) => unsafe { lib.FPDFTextObj_GetFont(*object as FPDF_PAGEOBJECT) },
@@ -1041,13 +1090,22 @@ impl<'a> Page<'a> {
         if made.is_null() {
             return None;
         }
-        let wide_text = wide(text);
         let m = FS_MATRIX { a: matrix[0], b: matrix[1], c: matrix[2], d: matrix[3], e: matrix[4], f: matrix[5] };
-        let ok = unsafe {
-            lib.FPDFText_SetText(made, wide_text.as_ptr()) != 0
-                && lib.FPDFPageObj_SetMatrix(made, &m) != 0
-                && lib.FPDFPageObj_SetFillColor(made, c_uint::from(color[0]), c_uint::from(color[1]), c_uint::from(color[2]), 255) != 0
+        let set = match content {
+            Ok(text) => {
+                let wide_text = wide(text);
+                unsafe { lib.FPDFText_SetText(made, wide_text.as_ptr()) != 0 }
+            }
+            Err(codes) => {
+                let codes: Vec<c_uint> = codes.iter().map(|code| *code as c_uint).collect();
+                unsafe { lib.FPDFText_SetCharcodes(made, codes.as_ptr(), codes.len()) != 0 }
+            }
         };
+        let ok = set
+            && unsafe {
+                lib.FPDFPageObj_SetMatrix(made, &m) != 0
+                    && lib.FPDFPageObj_SetFillColor(made, c_uint::from(color[0]), c_uint::from(color[1]), c_uint::from(color[2]), 255) != 0
+            };
         if !ok {
             unsafe { lib.FPDFPageObj_Destroy(made) };
             return None;
@@ -1093,7 +1151,7 @@ impl<'a> Page<'a> {
 
     /// Takes objects off the page for good.
     pub fn remove_objects(&self, objects: &[usize]) {
-        for object in objects {
+        for object in objects.iter().filter(|object| **object != 0) {
             let object = *object as FPDF_PAGEOBJECT;
             unsafe {
                 if self.lib.FPDFPage_RemoveObject(self.handle, object) != 0 {
@@ -1101,6 +1159,223 @@ impl<'a> Page<'a> {
                 }
             }
         }
+    }
+
+    /// Every character drawn on the page, with the object that draws it. Spaces that
+    /// PDFium only inferred are left out: nothing draws them.
+    pub fn text_chars(&self) -> Vec<TextChar> {
+        let lib = self.lib;
+        let text = unsafe { lib.FPDFText_LoadPage(self.handle) };
+        if text.is_null() {
+            return Vec::new();
+        }
+        let count = unsafe { lib.FPDFText_CountChars(text) }.max(0);
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let object = unsafe { lib.FPDFText_GetTextObject(text, i) };
+            if object.is_null() {
+                continue;
+            }
+            let code = unsafe { lib.FPDFText_GetUnicode(text, i) };
+            let code = plain_code(code as u32);
+            let mut raw = zero_rect();
+            unsafe { lib.FPDFText_GetLooseCharBox(text, i, &mut raw) };
+            let (mut ox, mut oy) = (0.0f64, 0.0f64);
+            unsafe { lib.FPDFText_GetCharOrigin(text, i, &mut ox, &mut oy) };
+            out.push(TextChar { object: object as usize, ch: char::from_u32(code).filter(|c| *c != '\0').unwrap_or('\u{FFFD}'), rect: UserRect::from_raw(&raw), origin: (ox as f32, oy as f32) });
+        }
+        unsafe { lib.FPDFText_ClosePage(text) };
+        out
+    }
+
+    /// The kind of every object on the page, in drawing order.
+    pub fn object_kinds(&self) -> Vec<(usize, c_int)> {
+        let lib = self.lib;
+        let count = unsafe { lib.FPDFPage_CountObjects(self.handle) }.max(0);
+        (0..count)
+            .map(|i| unsafe { lib.FPDFPage_GetObject(self.handle, i) })
+            .filter(|object| !object.is_null())
+            .map(|object| (object as usize, unsafe { lib.FPDFPageObj_GetType(object) }))
+            .collect()
+    }
+
+    /// The page's own objects, in drawing order: each with its kind and the box it covers.
+    pub fn objects(&self) -> Vec<(usize, c_int, UserRect)> {
+        let lib = self.lib;
+        let count = unsafe { lib.FPDFPage_CountObjects(self.handle) }.max(0);
+        (0..count)
+            .filter_map(|i| {
+                let object = unsafe { lib.FPDFPage_GetObject(self.handle, i) };
+                let (mut l, mut b, mut r, mut t) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                (!object.is_null() && unsafe { lib.FPDFPageObj_GetBounds(object, &mut l, &mut b, &mut r, &mut t) } != 0)
+                    .then(|| (object as usize, unsafe { lib.FPDFPageObj_GetType(object) }, UserRect { left: l, bottom: b, right: r, top: t }))
+            })
+            .collect()
+    }
+
+    /// Makes a text object draw with no ink, as the words read off a scan are kept.
+    pub fn set_invisible(&self, object: usize) {
+        const RENDER_INVISIBLE: i32 = 3;
+        unsafe { self.lib.FPDFTextObj_SetTextRenderMode(object as FPDF_PAGEOBJECT, RENDER_INVISIBLE as _) };
+    }
+
+    /// Makes a picture object from rows of pixels, `stride` bytes to a row, laid on
+    /// the page by `matrix`. It is not yet on the page.
+    fn new_picture(&self, doc: &Document<'a>, pixels: &mut [u8], w: i32, h: i32, stride: i32, format: c_int, matrix: &FS_MATRIX) -> Option<FPDF_PAGEOBJECT> {
+        let lib = self.lib;
+        if w < 1 || h < 1 || pixels.len() < stride as usize * h as usize {
+            return None;
+        }
+        // SAFETY: the bitmap borrows `pixels`, which outlives it; PDFium copies the
+        // pixels into the document when the bitmap is set.
+        let bitmap = unsafe { lib.FPDFBitmap_CreateEx(w, h, format, pixels.as_mut_ptr().cast(), stride) };
+        if bitmap.is_null() {
+            return None;
+        }
+        let made = unsafe { lib.FPDFPageObj_NewImageObj(doc.handle) };
+        let good = !made.is_null() && unsafe { lib.FPDFImageObj_SetBitmap(std::ptr::null_mut(), 0, made, bitmap) } != 0 && unsafe { lib.FPDFPageObj_SetMatrix(made, matrix) } != 0;
+        unsafe { lib.FPDFBitmap_Destroy(bitmap) };
+        if !good && !made.is_null() {
+            unsafe { lib.FPDFPageObj_Destroy(made) };
+        }
+        good.then_some(made)
+    }
+
+    /// Replaces a picture with a copy that is black where `rect` covers it, so what
+    /// was there is gone from the file and not merely covered. The copy is a new
+    /// picture of its own: the original may be shared with other places on the page
+    /// or in the document, and those must not change. Returns false, with the page
+    /// untouched, if the picture cannot be redone this way. A picture with
+    /// see-through parts does not come out the same; the caller must check the result.
+    pub fn repaint_picture(&self, doc: &Document<'a>, object: usize, rect: &UserRect) -> bool {
+        let lib = self.lib;
+        let old = object as FPDF_PAGEOBJECT;
+        let Some(index) = self.object_index(object) else { return false };
+        let mut m = FS_MATRIX { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+        if unsafe { lib.FPDFPageObj_GetMatrix(old, &mut m) } == 0 {
+            return false;
+        }
+        let det = m.a * m.d - m.b * m.c;
+        if det.abs() < 1e-9 {
+            return false;
+        }
+        let bitmap = unsafe { lib.FPDFImageObj_GetBitmap(old) };
+        if bitmap.is_null() {
+            return false;
+        }
+        let (w, h, stride, format) = unsafe { (lib.FPDFBitmap_GetWidth(bitmap).max(0) as usize, lib.FPDFBitmap_GetHeight(bitmap).max(0) as usize, lib.FPDFBitmap_GetStride(bitmap).max(0) as usize, lib.FPDFBitmap_GetFormat(bitmap)) };
+        let bytes = match format {
+            FPDFBITMAP_GRAY => 1,
+            FPDFBITMAP_BGR => 3,
+            FPDFBITMAP_BGRX | FPDFBITMAP_BGRA => 4,
+            _ => 0,
+        };
+        let buffer = unsafe { lib.FPDFBitmap_GetBuffer(bitmap) } as *const u8;
+        let mut made = None;
+        if bytes > 0 && !buffer.is_null() && w > 0 && h > 0 && stride >= w * bytes {
+            // SAFETY: PDFium owns `stride * h` bytes at `buffer` until the bitmap is destroyed below.
+            let mut pixels = unsafe { std::slice::from_raw_parts(buffer, stride * h) }.to_vec();
+            // The picture fills a unit square that its matrix lays on the page. Each
+            // corner of the part goes back through the matrix to find its pixels; for a
+            // picture set at an angle the box round them is taken, which only errs wide.
+            let unit = |x: f32, y: f32| ((m.d * (x - m.e) - m.c * (y - m.f)) / det, (-m.b * (x - m.e) + m.a * (y - m.f)) / det);
+            let corners = [unit(rect.left, rect.bottom), unit(rect.left, rect.top), unit(rect.right, rect.bottom), unit(rect.right, rect.top)];
+            let (u0, u1) = corners.iter().fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c.0), hi.max(c.0)));
+            let (v0, v1) = corners.iter().fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c.1), hi.max(c.1)));
+            // One pixel wider all round, so nothing shows at the edges.
+            let x0 = ((u0 * w as f32).floor() - 1.0).clamp(0.0, w as f32) as usize;
+            let x1 = ((u1 * w as f32).ceil() + 1.0).clamp(0.0, w as f32) as usize;
+            let y0 = (((1.0 - v1) * h as f32).floor() - 1.0).clamp(0.0, h as f32) as usize;
+            let y1 = (((1.0 - v0) * h as f32).ceil() + 1.0).clamp(0.0, h as f32) as usize;
+            for row in y0..y1 {
+                for px in pixels[row * stride + x0 * bytes..row * stride + x1 * bytes].chunks_mut(bytes) {
+                    px.fill(0);
+                    if format == FPDFBITMAP_BGRA {
+                        px[3] = 255;
+                    }
+                }
+            }
+            made = self.new_picture(doc, &mut pixels, w as i32, h as i32, stride as i32, format, &m);
+        }
+        unsafe { lib.FPDFBitmap_Destroy(bitmap) };
+        let Some(made) = made else { return false };
+        unsafe {
+            lib.FPDFPage_InsertObjectAtIndex(self.handle, made, index);
+        }
+        self.remove_objects(&[object]);
+        true
+    }
+
+    /// Takes everything off the page and puts one picture in its place, covering
+    /// `rect`. The pixels are four bytes each: red, green, blue and one unused.
+    pub fn replace_with_picture(&self, doc: &Document<'a>, mut pixels: Vec<u8>, w: i32, h: i32, rect: &UserRect) -> bool {
+        for px in pixels.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        let matrix = FS_MATRIX { a: rect.right - rect.left, b: 0.0, c: 0.0, d: rect.top - rect.bottom, e: rect.left, f: rect.bottom };
+        let Some(made) = self.new_picture(doc, &mut pixels, w, h, w * 4, FPDFBITMAP_BGRX, &matrix) else { return false };
+        let all: Vec<usize> = self.object_kinds().into_iter().map(|(object, _)| object).collect();
+        self.remove_objects(&all);
+        unsafe { self.lib.FPDFPage_InsertObject(self.handle, made) };
+        true
+    }
+
+    /// Draws a solid black box on top of everything on the page.
+    pub fn add_black_box(&self, rect: &UserRect) -> bool {
+        const FILL_WINDING: c_int = 2;
+        let lib = self.lib;
+        let made = unsafe { lib.FPDFPageObj_CreateNewRect(rect.left, rect.bottom, rect.right - rect.left, rect.top - rect.bottom) };
+        if made.is_null() {
+            return false;
+        }
+        unsafe {
+            lib.FPDFPageObj_SetFillColor(made, 0, 0, 0, 255);
+            lib.FPDFPath_SetDrawMode(made, FILL_WINDING, 0);
+            lib.FPDFPage_InsertObject(self.handle, made);
+        }
+        true
+    }
+
+    /// The annotations that touch a box, newest first: each one's place in the
+    /// page's list, and whether it is a form control.
+    fn annotations_touching(&self, rect: &UserRect) -> Vec<(c_int, bool)> {
+        let lib = self.lib;
+        let count = unsafe { lib.FPDFPage_GetAnnotCount(self.handle) }.max(0);
+        (0..count)
+            .rev()
+            .filter_map(|index| {
+                let annot = unsafe { lib.FPDFPage_GetAnnot(self.handle, index) };
+                if annot.is_null() {
+                    return None;
+                }
+                let mut raw = zero_rect();
+                let known = unsafe { lib.FPDFAnnot_GetRect(annot, &mut raw) } != 0;
+                let widget = unsafe { lib.FPDFAnnot_GetSubtype(annot) } as c_int == SUBTYPE_WIDGET;
+                unsafe { lib.FPDFPage_CloseAnnot(annot) };
+                let r = UserRect::from_raw(&raw);
+                let (left, right, bottom, top) = (r.left.min(r.right), r.left.max(r.right), r.bottom.min(r.top), r.bottom.max(r.top));
+                let touches = known && left < rect.right && right > rect.left && bottom < rect.top && top > rect.bottom;
+                touches.then_some((index, widget))
+            })
+            .collect()
+    }
+
+    /// Whether a form control (a box to type in, a tick box) touches a box.
+    pub fn has_form_control_touching(&self, rect: &UserRect) -> bool {
+        self.annotations_touching(rect).iter().any(|(_, widget)| *widget)
+    }
+
+    /// Removes the notes, highlights, links and other annotations that touch a box:
+    /// any of them may carry the words it sits on. Form controls are left alone.
+    /// Returns how many went.
+    pub fn remove_annotations_touching(&self, rect: &UserRect) -> u32 {
+        let mut removed = 0;
+        for (index, widget) in self.annotations_touching(rect) {
+            if !widget && unsafe { self.lib.FPDFPage_RemoveAnnot(self.handle, index) } != 0 {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     /// The straight lines ruled on the page, each as the thin box it covers: the

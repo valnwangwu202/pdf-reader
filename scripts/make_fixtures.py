@@ -136,6 +136,40 @@ def form():
     c.save()
 
 
+def spaced():
+    """One page whose lines are set with extra room after letters and after spaces
+    (the settings a rewritten page loses), and a stamp kept apart as a form."""
+    c = canvas.Canvas(str(OUT / "spaced.pdf"), pagesize=A4, invariant=1, pageCompression=1)
+    w, h = A4
+    lines = [
+        (0.0, 0.0, "Minutes of the residents meeting held in the main hall"),
+        (0.9, 0.0, "Every letter on this line stands a little apart"),
+        (0.0, 4.5, "The words on this line are spread to fill the measure"),
+        (0.6, 3.0, "Both settings at once, as a typesetter squares a line"),
+        (-0.3, 0.0, "And this one is drawn tight to save a little room"),
+        (0.0, 0.0, "The treasurer reported a balance of 4,310 in the account"),
+    ]
+    y = h - 100
+    for letter, word, words in lines:
+        t = c.beginText(72, y)
+        t.setFont("Times-Roman", 13)
+        t.setCharSpace(letter)
+        t.setWordSpace(word)
+        t.textLine(words)
+        c.drawText(t)
+        y -= 28
+    c.beginForm("stamp")
+    c.setFont("Helvetica-Bold", 16)
+    c.rect(0, 0, 260, 40)
+    c.drawString(12, 14, "Received by the secretary")
+    c.endForm()
+    c.saveState()
+    c.translate(72, h - 340)
+    c.doForm("stamp")
+    c.restoreState()
+    c.save()
+
+
 def broken():
     (OUT / "broken.pdf").write_bytes(b"This is not a PDF file at all.\n" * 20)
 
@@ -146,6 +180,7 @@ if __name__ == "__main__":
     encrypted()
     long()
     form()
+    spaced()
     broken()
     for p in sorted(OUT.glob("*.pdf")):
         print(f"{p.name}: {p.stat().st_size} bytes")

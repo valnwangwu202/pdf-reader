@@ -4,7 +4,7 @@
 //! callers talk to it with messages. Each message carries a priority so that drawing
 //! what is on screen always goes ahead of background work such as search.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -22,6 +22,7 @@ use crate::error::{Error, Result};
 use crate::geometry::PageGeometry;
 use crate::pdfium::{self, Document, Lib, OpenError, Page, Target};
 use crate::search;
+use crate::spacing;
 use crate::types::*;
 
 /// Largest tile edge the engine will rasterise, in device pixels.
@@ -161,6 +162,7 @@ enum Request {
     ScanPicture { doc: DocId, page: u32, reply: Reply<Option<(ocr::GrayImage, f32)>> },
     LooksScanned { doc: DocId, reply: Reply<bool> },
     UndoText { doc: DocId, redo: bool, reply: Reply<Option<TextUndone>> },
+    Redact { doc: DocId, page: u32, areas: Vec<Rect>, reply: Reply<Redacted> },
     AddHiddenText { doc: DocId, page: u32, lines: Vec<ocr::HiddenLine>, reply: Reply<u32> },
     EditText { doc: DocId, page: u32, edit: TextEdit, reply: Reply<TextEditResult> },
     AddText { doc: DocId, page: u32, text: NewText, reply: Reply<TextEditResult> },
@@ -440,6 +442,14 @@ impl Engine {
         self.call(Priority::Interactive, |reply| Request::AddText { doc, page, text, reply })
     }
 
+    /// Blacks out areas of a page for good: the text under them is taken out of the
+    /// page, pictures are painted black in their own pixels, and a black box is drawn
+    /// on top. This cannot be taken back, and it clears the history of text edits.
+    /// The areas are in view space. Nothing is written to disk until `save`.
+    pub fn redact(&self, doc: DocId, page: u32, areas: Vec<Rect>) -> Result<Redacted> {
+        self.call(Priority::Interactive, |reply| Request::Redact { doc, page, areas, reply })
+    }
+
     /// Takes back the latest text edit, exactly: the old words return as they were.
     /// None when there is nothing to take back. Edits can be taken back until the
     /// document is saved or its pages are rearranged.
@@ -516,7 +526,36 @@ struct OpenDoc<'a> {
     /// be made again. Their pages stay loaded, because the entries hold on to objects.
     text_undo: Vec<TextChange>,
     text_redo: Vec<TextChange>,
+    /// For each page as it stands now, which page of the file on disk it is; None for
+    /// a page added since the file was read.
+    origin: Vec<Option<u32>>,
+    /// The file as `spacing` reads it; opened the first time a page's text is changed.
+    source: Option<Option<spacing::Source>>,
+    /// Pages of the file whose letter spacing has been looked up (or could not be).
+    captured: HashSet<u32>,
+    /// Pages of the file already tried by `survives_rewrite`, and how it went.
+    rewrites: HashMap<u32, bool>,
+    /// Per page as it stands now: the room the file adds after letters and spaces,
+    /// for each text run or form that has any. PDFium drops these when it writes a
+    /// changed page, so they are written back on saving. The pages stay loaded,
+    /// because the entries name their objects.
+    spaced: HashMap<u32, HashMap<usize, (f32, f32)>>,
+    /// Per page as it stands now: for each run of text, the numbers its font knows
+    /// its letters by, read from the file. With these a line can be set again in
+    /// exactly the shapes it had. These pages stay loaded too.
+    codes: HashMap<u32, HashMap<usize, Vec<u32>>>,
     document: Document<'a>,
+    /// A working copy the document was read from instead of `path`; see `settle`.
+    backing: Option<Backing>,
+}
+
+/// A working file that is deleted when the document lets go of it.
+struct Backing(PathBuf);
+
+impl Drop for Backing {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// One edit to a page's text, kept so it can be taken back exactly. In the undo list
@@ -532,6 +571,299 @@ struct TextChange {
     followers: Vec<usize>,
     shift: (f32, f32),
 }
+
+/// What every text run and form on a page should carry in the way of letter and
+/// word spacing, in drawing order, given the spacing kept for some of its objects.
+fn wanted_slots(page: &Page, found: &HashMap<usize, (f32, f32)>) -> Vec<spacing::Slot> {
+    page.object_kinds()
+        .into_iter()
+        .filter_map(|(object, kind)| {
+            let kind = match kind {
+                pdfium::OBJECT_TEXT => spacing::Kind::Text,
+                pdfium::OBJECT_FORM => spacing::Kind::Form,
+                _ => return None,
+            };
+            let (letter, word) = found.get(&object).copied().unwrap_or((0.0, 0.0));
+            Some(spacing::Slot { kind, letter, word })
+        })
+        .collect()
+}
+
+/// A page before a change and a copy of it after the change was tried, saved and
+/// read back: the letters of each, and each drawn at the same size.
+struct Trial {
+    /// Dots per point, and the size of the drawings in dots.
+    scale: f32,
+    w: usize,
+    h: usize,
+    letters_before: Vec<pdfium::TextChar>,
+    letters_after: Vec<pdfium::TextChar>,
+    drawn_before: Vec<u8>,
+    drawn_after: Vec<u8>,
+}
+
+impl Trial {
+    /// Whether one dot is drawn clearly differently in the two.
+    fn differs(&self, at: usize, by: u8) -> bool {
+        self.drawn_before[at * 4..at * 4 + 3].iter().zip(&self.drawn_after[at * 4..at * 4 + 3]).any(|(a, b)| a.abs_diff(*b) > by)
+    }
+}
+
+/// Whether a letter lies under one of the areas being blacked out: if its middle is
+/// under one, or a good part of it is. Better a letter too many than half a letter
+/// left to read.
+fn is_covered(c: &pdfium::TextChar, areas: &[pdfium::UserRect]) -> bool {
+    let (mx, my) = ((c.rect.left + c.rect.right) / 2.0, (c.rect.bottom + c.rect.top) / 2.0);
+    let size = (c.rect.right - c.rect.left) * (c.rect.top - c.rect.bottom);
+    areas.iter().any(|a| {
+        let w = (c.rect.right.min(a.right) - c.rect.left.max(a.left)).max(0.0);
+        let h = (c.rect.top.min(a.top) - c.rect.bottom.max(a.bottom)).max(0.0);
+        (mx >= a.left && mx <= a.right && my >= a.bottom && my <= a.top) || (size > 0.0 && w * h >= size * 0.3)
+    })
+}
+
+/// Blacks out areas of a page piece by piece: the letters under them are taken out
+/// of the text, pictures are redone with the part painted black, lines and shapes
+/// wholly under an area go, and a black box is drawn on top. If it cannot be done
+/// faithfully the page is put back as it was and an error returned.
+fn redact_objects<'a>(document: &Document<'a>, page: &Page<'a>, areas: &[pdfium::UserRect], codes: &HashMap<usize, Vec<u32>>) -> Result<Redacted> {
+    let overlap = |a: &pdfium::UserRect, b: &pdfium::UserRect| (a.right.min(b.right) - a.left.max(b.left) > 0.0) && (a.top.min(b.top) - a.bottom.max(b.bottom) > 0.0);
+    let inside = |inner: &pdfium::UserRect, outer: &pdfium::UserRect| inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5 && inner.bottom >= outer.bottom - 0.5 && inner.top <= outer.top + 0.5;
+    let covered = |c: &pdfium::TextChar| is_covered(c, areas);
+    let stuck = |why: &str| {
+        if std::env::var_os("PDF_READER_REWRITE_LOG").is_some() {
+            eprintln!("redact: not piece by piece: {why}");
+        }
+        Error::BadRequest(FRAGILE_PAGE.into())
+    };
+
+    // First work out everything that has to happen.
+    let mut remove: Vec<usize> = Vec::new();
+    let mut repaint: Vec<(usize, Vec<pdfium::UserRect>)> = Vec::new();
+    for (object, kind, bounds) in page.objects() {
+        let touching: Vec<pdfium::UserRect> = areas.iter().filter(|a| overlap(&bounds, a)).copied().collect();
+        if touching.is_empty() {
+            continue;
+        }
+        let within = touching.iter().any(|a| inside(&bounds, a));
+        match kind {
+            pdfium::OBJECT_TEXT => {}
+            pdfium::OBJECT_IMAGE if !within => repaint.push((object, touching)),
+            // A form is one block that cannot be partly removed.
+            pdfium::OBJECT_FORM if !within => return Err(stuck("a form is partly covered")),
+            // A line or shape that only passes through stays; one wholly under an area goes.
+            _ if within => remove.push(object),
+            _ => {}
+        }
+    }
+    let chars = page.text_chars();
+    let pieces = page.text_pieces();
+    let mut hit: Vec<usize> = Vec::new();
+    for c in chars.iter().filter(|c| covered(c)) {
+        if !hit.contains(&c.object) {
+            hit.push(c.object);
+        }
+    }
+    if hit.iter().any(|object| !pieces.iter().any(|p| p.object == *object && p.top_level)) {
+        return Err(stuck("text inside a form is covered"));
+    }
+
+        // Text: each object that loses characters is set again from the letters it
+        // keeps, every one where it stood, and the original is destroyed. A letter (or
+        // a joined pair such as "fi") is a `Unit`; the kept units between gaps are a word.
+        struct Unit {
+            text: String,
+            origin: (f32, f32),
+            width: f32,
+            /// The number the font knows this letter by, when the file told us.
+            code: Option<u32>,
+        }
+        struct Made {
+            object: usize,
+            from: usize,
+            units: Vec<Unit>,
+        }
+        // Whether a new object draws its letters as the old one did: same letters, each
+        // starting at the same spot and about as wide.
+        let faithful = |made: &Made, all: &[pdfium::TextChar], slack: f32| {
+            let drawn: Vec<&pdfium::TextChar> = all.iter().filter(|c| c.object == made.object && !c.ch.is_whitespace()).collect();
+            let wanted: String = made.units.iter().map(|u| u.text.as_str()).collect();
+            if drawn.iter().map(|c| c.ch).collect::<String>() != wanted {
+                return false;
+            }
+            let mut at = 0;
+            made.units.iter().all(|unit| {
+                let first = drawn[at];
+                at += unit.text.chars().count();
+                let width = first.rect.right - first.rect.left;
+                (first.origin.0 - unit.origin.0).abs() <= slack && (first.origin.1 - unit.origin.1).abs() <= slack && (width - unit.width).abs() <= unit.width * 0.25 + slack
+            })
+        };
+        let mut result = Redacted::default();
+        let mut made_all: Vec<usize> = Vec::new();
+        let mut words: Vec<Made> = Vec::new();
+        for object in &hit {
+            let own: Vec<&pdfium::TextChar> = chars.iter().filter(|c| c.object == *object).collect();
+            // Which letter of the object each character belongs to: a new one starts
+            // wherever the starting point moves on. (One letter can read as two
+            // characters, as a joined "fi" does.)
+            let mut letter_of = Vec::with_capacity(own.len());
+            let mut letter = 0usize;
+            for (i, c) in own.iter().enumerate() {
+                if i > 0 && ((own[i - 1].origin.0 - c.origin.0).abs() >= 0.01 || (own[i - 1].origin.1 - c.origin.1).abs() >= 0.01) {
+                    letter += 1;
+                }
+                letter_of.push(letter);
+            }
+            // The font's own numbers for the letters are only trusted if there is
+            // exactly one for each letter found on the page.
+            let numbered = codes.get(object).filter(|codes| !own.is_empty() && codes.len() == letter + 1);
+            let mut open = false;
+            for (i, c) in own.iter().enumerate() {
+                if covered(c) {
+                    result.characters += u32::from(!c.ch.is_whitespace());
+                    open = false;
+                } else if c.ch.is_whitespace() {
+                    open = false;
+                } else {
+                    if open && i > 0 && letter_of[i] == letter_of[i - 1] {
+                        words.last_mut().unwrap().units.last_mut().unwrap().text.push(c.ch);
+                        continue;
+                    }
+                    if !open {
+                        words.push(Made { object: 0, from: *object, units: Vec::new() });
+                        open = true;
+                    }
+                    words.last_mut().unwrap().units.push(Unit { text: c.ch.to_string(), origin: c.origin, width: c.rect.right - c.rect.left, code: numbered.map(|codes| codes[letter_of[i]]) });
+                }
+            }
+        }
+        let piece_of = |object: usize| pieces.iter().find(|p| p.object == object).unwrap();
+        let own = |from: usize, units: &[Unit], before: usize| {
+            let piece = piece_of(from);
+            let mut matrix = piece.matrix;
+            matrix[4] = units[0].origin.0;
+            matrix[5] = units[0].origin.1;
+            let nominal = if piece.nominal > 0.0 { piece.nominal } else { 1.0 };
+            let font = pdfium::FontSource::SameAs(from);
+            let numbers: Option<Vec<u32>> = units.iter().map(|u| u.code).collect();
+            let made = match numbers {
+                Some(numbers) => page.make_text_of_codes(document, &font, nominal, matrix, piece.color, piece.stroke, &numbers, Some(before)),
+                None => {
+                    let text: String = units.iter().map(|u| u.text.as_str()).collect();
+                    page.make_text(document, &font, nominal, matrix, piece.color, piece.stroke, &text, Some(before))
+                }
+            };
+            if let (Some(made), true) = (made, piece.invisible) {
+                page.set_invisible(made);
+            }
+            made
+        };
+        // First whole words in the file's own font, which keeps the page closest to
+        // how it was made.
+        let mut places: Vec<(usize, usize)> = hit.iter().filter_map(|object| page.object_index(*object).map(|index| (*object, index))).collect();
+        places.sort_by_key(|(_, index)| *index);
+        for word in &mut words {
+            word.object = own(word.from, &word.units, word.from).unwrap_or(0);
+            made_all.push(word.object);
+        }
+        // The originals come off the page (but are kept) before the new objects are
+        // read back: with both in place, one letter drawn exactly over another is
+        // read only once, and the check could not tell which.
+        page.detach_objects(&hit);
+        let now = page.text_chars();
+        let mut singles: Vec<Made> = Vec::new();
+        for word in words {
+            let slack = (piece_of(word.from).size * 0.03).max(0.3);
+            if word.object != 0 && faithful(&word, &now, slack) {
+                continue;
+            }
+            // The word did not come out as it was (the font spaces its letters in a
+            // way a new object does not): its letters are set one by one instead.
+            for unit in word.units {
+                let object = own(word.from, std::slice::from_ref(&unit), word.object).unwrap_or(0);
+                made_all.push(object);
+                singles.push(Made { object, from: word.from, units: vec![unit] });
+            }
+            page.remove_objects(&[word.object]);
+            made_all.retain(|made| *made != word.object);
+        }
+    let now = if singles.is_empty() { now } else { page.text_chars() };
+    for single in &singles {
+        let slack = (piece_of(single.from).size * 0.03).max(0.3);
+        if single.object == 0 || !faithful(single, &now, slack) {
+            // The file's own font cannot write the letter again, so the page is put
+            // back as it was: the new objects go and the originals return to their places.
+            let why = format!("a letter cannot be written again in the file's font ({:?} in {})", single.units[0].text, piece_of(single.from).font);
+            page.remove_objects(&made_all);
+            for (object, index) in &places {
+                page.attach_object(*object, *index);
+            }
+            return Err(stuck(&why));
+        }
+    }
+    document.destroy_objects(&hit);
+
+    // Pictures are redone with the part under each area painted black.
+    for (object, touching) in repaint {
+        let mut current = object;
+        for area in &touching {
+            let Some(index) = page.object_index(current) else { return Err(stuck("a picture went missing")) };
+            if !page.repaint_picture(document, current, area) {
+                return Err(stuck("a picture cannot be redone"));
+            }
+            current = page.object_kinds().get(index).map(|(object, _)| *object).ok_or_else(|| stuck("a picture went missing"))?;
+        }
+        result.pictures += 1;
+    }
+    page.remove_objects(&remove);
+    for area in areas {
+        result.annotations += page.remove_annotations_touching(area);
+        page.add_black_box(area);
+    }
+    page.generate_content();
+    Ok(result)
+}
+
+/// Blacks out areas of a page by turning the whole page into one picture with the
+/// areas painted black. Nothing of what was under them is left, and the page looks
+/// the same, but its words are no longer text. Returns how many annotations went.
+fn redact_as_picture<'a>(document: &Document<'a>, page: &Page<'a>, areas: &[pdfium::UserRect]) -> Result<u32> {
+    let failed = || Error::Engine("the page could not be blacked out".into());
+    // Drawn as the page lies in the file, without any turn it is shown with.
+    let turns = page.turns();
+    page.set_turns(0);
+    let g = PageGeometry::of(page);
+    // 200 dots to the inch keeps small print sharp; very large pages are held to a sensible size.
+    let scale = (200.0f32 / 72.0).min(4000.0 / g.view_w.max(g.view_h));
+    let (w, h) = ((g.view_w * scale).round() as i32, (g.view_h * scale).round() as i32);
+    let drawn = if w >= 2 && h >= 2 { page.render_content(w, h, scale) } else { None };
+    page.set_turns(turns);
+    let mut pixels = drawn.ok_or_else(failed)?;
+    for area in areas {
+        let view = g.rect_to_view(area);
+        let x0 = ((view.x * scale).floor() - 1.0).clamp(0.0, w as f32) as usize;
+        let x1 = (((view.x + view.w) * scale).ceil() + 1.0).clamp(0.0, w as f32) as usize;
+        let y0 = ((view.y * scale).floor() - 1.0).clamp(0.0, h as f32) as usize;
+        let y1 = (((view.y + view.h) * scale).ceil() + 1.0).clamp(0.0, h as f32) as usize;
+        for row in y0..y1 {
+            for px in pixels[(row * w as usize + x0) * 4..(row * w as usize + x1) * 4].chunks_exact_mut(4) {
+                px.copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+    }
+    let (left, top) = g.to_user(0.0, 0.0);
+    let (right, bottom) = g.to_user(g.view_w, g.view_h);
+    if !page.replace_with_picture(document, pixels, w, h, &pdfium::UserRect { left, bottom, right, top }) {
+        return Err(failed());
+    }
+    let removed = areas.iter().map(|area| page.remove_annotations_touching(area)).sum();
+    page.generate_content();
+    Ok(removed)
+}
+
+/// Said when a page cannot be changed without risk to the rest of it.
+const FRAGILE_PAGE: &str = "this page is put together in an unusual way, and changing it could disturb other parts of it, so it has been left as it is";
 
 /// How many text edits can be taken back.
 const TEXT_UNDO: usize = 200;
@@ -645,13 +977,242 @@ impl<'a> OpenDoc<'a> {
             let mut at = self.pages.len();
             while self.pages.len() > PAGE_CACHE && at > 1 {
                 at -= 1;
-                let held = self.text_undo.iter().chain(&self.text_redo).any(|c| c.page == self.pages[at].index);
+                let held = self.text_undo.iter().chain(&self.text_redo).any(|c| c.page == self.pages[at].index) || self.spaced.contains_key(&self.pages[at].index) || self.codes.contains_key(&self.pages[at].index);
                 if !held {
                     self.pages.remove(at);
                 }
             }
         }
         Ok(self.pages.front().unwrap())
+    }
+
+    /// Looks up the letter and word spacing of a page's text in the file, before the
+    /// page is changed for the first time. Call it ahead of anything that makes
+    /// PDFium write the page out again.
+    fn keep_spacing(&mut self, page: u32) {
+        let Some(Some(in_file)) = self.origin.get(page as usize).copied() else { return };
+        if !self.captured.insert(in_file) || self.page(page).is_err() {
+            return;
+        }
+        let carries = |kind: i32| match kind {
+            pdfium::OBJECT_TEXT => Some(spacing::Kind::Text),
+            pdfium::OBJECT_FORM => Some(spacing::Kind::Form),
+            _ => None,
+        };
+        let objects: Vec<(usize, spacing::Kind)> = self.pages.front().unwrap().page.object_kinds().into_iter().filter_map(|(object, kind)| carries(kind).map(|k| (object, k))).collect();
+        if objects.is_empty() {
+            return;
+        }
+        if self.source.is_none() {
+            let file = self.backing.as_ref().map_or(self.path.as_path(), |b| b.0.as_path());
+            self.source = Some(spacing::Source::open(file, self.password.as_deref()));
+        }
+        let Some(Some((slots, codes))) = self.source.as_ref().map(|s| s.as_ref().and_then(|s| s.slots(in_file))) else { return };
+        // The file and PDFium must agree on what the page draws, in order; if they do
+        // not, the page is changed without this care rather than with wrong spacing.
+        if slots.len() != objects.len() || slots.iter().zip(&objects).any(|(slot, (_, kind))| slot.kind != *kind) {
+            return;
+        }
+        let found: HashMap<usize, (f32, f32)> = slots.iter().zip(&objects).filter(|(slot, _)| slot.letter != 0.0 || slot.word != 0.0).map(|(slot, (object, _))| (*object, (slot.letter, slot.word))).collect();
+        if !found.is_empty() {
+            self.spaced.insert(page, found);
+        }
+        let codes: HashMap<usize, Vec<u32>> = codes.into_iter().zip(&objects).filter_map(|(codes, (object, _))| codes.map(|codes| (*object, codes))).collect();
+        if !codes.is_empty() {
+            self.codes.insert(page, codes);
+        }
+    }
+
+    /// The spacing to write back when saving: for each page that needs it, what
+    /// every text run and form on it should carry, in drawing order.
+    fn wanted_spacing(&self) -> Vec<(u32, Vec<spacing::Slot>)> {
+        self.spaced.iter().filter_map(|(page, found)| self.pages.iter().find(|p| p.index == *page).map(|loaded| (*page, wanted_slots(&loaded.page, found)))).collect()
+    }
+
+    /// Whether a page comes through being written out again looking and reading the
+    /// same. PDFium rewrites a whole page when any part of it is changed, and on
+    /// pages built in unusual ways the rewrite loses things (colours, spacing, whole
+    /// words). This tries it on a copy first: the page is copied alone into a new
+    /// document, rewritten, saved, and compared with the original letter by letter
+    /// and dot by dot. The answer is remembered per page.
+    fn survives_rewrite(&mut self, lib: Lib<'a>, page: u32) -> bool {
+        let in_file = self.origin.get(page as usize).copied().flatten();
+        if let Some(known) = in_file.and_then(|p| self.rewrites.get(&p)) {
+            return *known;
+        }
+        let verdict = self.try_rewrite(lib, page).unwrap_or(false);
+        if let Some(in_file) = in_file {
+            self.rewrites.insert(in_file, verdict);
+        }
+        verdict
+    }
+
+    /// Copies a page alone into a new document, lets `change` work on the copy,
+    /// writes the copy out as saving would, and reads it back. Returns the page as
+    /// it is now and as the copy came out, to be compared; None if `change` gave up
+    /// or the copy could not be made.
+    fn trial(&mut self, lib: Lib<'a>, page: u32, change: impl FnOnce(&Document<'a>, &Page<'a>, &HashMap<usize, Vec<u32>>) -> bool) -> Option<Trial> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        self.page(page).ok()?;
+        let loaded = self.pages.front()?;
+        // About 100 dots to the inch: enough to see a lost hairline or a moved letter.
+        let (vw, vh) = (loaded.geometry.view_w, loaded.geometry.view_h);
+        let scale = (100.0f32 / 72.0).min(1600.0 / vw.max(vh));
+        let (w, h) = ((vw * scale).round() as usize, (vh * scale).round() as usize);
+        if w < 2 || h < 2 {
+            return None;
+        }
+        let before = (loaded.page.text_chars(), loaded.page.render_content(w as i32, h as i32, scale)?);
+
+        let copy = Document::new_empty(lib)?;
+        if !copy.import_pages(&self.document, &[page], 0) {
+            return None;
+        }
+        let alone = copy.load_page(0)?;
+        // The copy's objects stand in the same order as the page's, which is how the
+        // letter spacing kept for the page finds its objects on the copy.
+        let found: HashMap<usize, (f32, f32)> = match self.spaced.get(&page) {
+            Some(kept) => {
+                let (real, copied) = (loaded.page.object_kinds(), alone.object_kinds());
+                if real.len() != copied.len() {
+                    return None;
+                }
+                real.iter().zip(&copied).filter_map(|((object, _), (twin, _))| kept.get(object).map(|spacing| (*twin, *spacing))).collect()
+            }
+            None => HashMap::new(),
+        };
+        let codes: HashMap<usize, Vec<u32>> = match self.codes.get(&page) {
+            Some(kept) => loaded.page.object_kinds().iter().zip(&alone.object_kinds()).filter_map(|((object, _), (twin, _))| kept.get(object).map(|codes| (*twin, codes.clone()))).collect(),
+            None => HashMap::new(),
+        };
+        if !change(&copy, &alone, &codes) {
+            return None;
+        }
+        let wanted = wanted_slots(&alone, &found);
+        drop(alone);
+        let dir = std::env::temp_dir().join("pdf-reader-working");
+        std::fs::create_dir_all(&dir).ok()?;
+        let file = Backing(dir.join(format!("{}-try-{}.pdf", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))));
+        copy.save(std::fs::File::create(&file.0).ok()?).ok()?;
+        drop(copy);
+        if !found.is_empty() {
+            if let Ok(Some(spaced)) = spacing::restore(&file.0, None, &[(0, wanted)]) {
+                std::fs::write(&file.0, spaced).ok()?;
+            }
+        }
+        let again = Document::open(lib, &file.0, None).ok()?;
+        let alone = again.load_page(0)?;
+        let after = (alone.text_chars(), alone.render_content(w as i32, h as i32, scale)?);
+        Some(Trial { scale, w, h, letters_before: before.0, letters_after: after.0, drawn_before: before.1, drawn_after: after.1 })
+    }
+
+    fn try_rewrite(&mut self, lib: Lib<'a>, page: u32) -> Option<bool> {
+        let trial = self.trial(lib, page, |_, alone, _| {
+            alone.touch_all();
+            alone.generate_content();
+            true
+        })?;
+        let letters = |all: &[pdfium::TextChar]| -> Vec<(char, f32, f32)> { all.iter().filter(|c| !c.ch.is_whitespace()).map(|c| (c.ch, c.origin.0, c.origin.1)).collect() };
+        let (before, after) = (letters(&trial.letters_before), letters(&trial.letters_after));
+        let slack = 0.6;
+        let same_words = before.len() == after.len() && before.iter().zip(&after).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() <= slack && (a.2 - b.2).abs() <= slack);
+        let off = (0..trial.w * trial.h).filter(|at| trial.differs(*at, 60)).count();
+        Some(same_words && off <= 12)
+    }
+
+    /// Tries blacking out on a copy of the page, and says whether the copy came out
+    /// right: nothing readable left under the areas, every other letter where it
+    /// was, and the page looking the same everywhere else.
+    fn try_redact(&mut self, lib: Lib<'a>, page: u32, areas: &[Rect], user: &[pdfium::UserRect]) -> Option<bool> {
+        let log = std::env::var_os("PDF_READER_REWRITE_LOG").is_some();
+        let Some(trial) = self.trial(lib, page, |copy, alone, codes| redact_objects(copy, alone, user, codes).is_ok()) else {
+            if log {
+                eprintln!("redact check: page {} could not be done piece by piece", page + 1);
+            }
+            return None;
+        };
+        let geometry = &self.pages.front()?.geometry;
+
+        // Letters: none left under an area, and the rest all still there.
+        let middle_under = |c: &pdfium::TextChar| {
+            let (mx, my) = ((c.rect.left + c.rect.right) / 2.0, (c.rect.bottom + c.rect.top) / 2.0);
+            user.iter().any(|a| mx > a.left + 0.5 && mx < a.right - 0.5 && my > a.bottom + 0.5 && my < a.top - 0.5)
+        };
+        let mut after: HashMap<char, Vec<(f32, f32, bool)>> = HashMap::new();
+        for c in trial.letters_after.iter().filter(|c| !c.ch.is_whitespace()) {
+            if middle_under(c) {
+                if log {
+                    eprintln!("redact check: page {} letter {:?} left under an area", page + 1, c.ch);
+                }
+                return Some(false);
+            }
+            after.entry(c.ch).or_default().push((c.origin.0, c.origin.1, false));
+        }
+        let hit: HashSet<usize> = trial.letters_before.iter().filter(|c| is_covered(c, user)).map(|c| c.object).collect();
+        let mut kept = 0;
+        for c in trial.letters_before.iter().filter(|c| !c.ch.is_whitespace() && !is_covered(c, user)) {
+            kept += 1;
+            // A letter of a line that was set again may sit a little differently
+            // (a joined pair such as "fi" comes back as two letters).
+            let slack = if hit.contains(&c.object) { (c.rect.right - c.rect.left).max(1.0) } else { 0.6 };
+            let twin = after.get_mut(&c.ch).and_then(|all| all.iter_mut().find(|(x, y, used)| !used && (x - c.origin.0).abs() <= slack && (y - c.origin.1).abs() <= slack));
+            match twin {
+                Some(twin) => twin.2 = true,
+                None => {
+                    if log {
+                        eprintln!("redact check: page {} letter {:?} at {:?} moved or lost (set again: {})", page + 1, c.ch, c.origin, hit.contains(&c.object));
+                    }
+                    return Some(false);
+                }
+            }
+        }
+        if after.values().map(Vec::len).sum::<usize>() != kept {
+            if log {
+                eprintln!("redact check: page {} has {} letters where {kept} were kept", page + 1, after.values().map(Vec::len).sum::<usize>());
+            }
+            return Some(false);
+        }
+
+        // Looks: outside the areas the page must be drawn the same. Lines that were
+        // set again are allowed the faint differences of a letter sitting a
+        // fraction of a dot differently, but not a changed letter.
+        let dots = |r: &Rect, grow: f32| {
+            let x0 = ((r.x - grow) * trial.scale).floor().clamp(0.0, trial.w as f32) as usize;
+            let x1 = ((r.x + r.w + grow) * trial.scale).ceil().clamp(0.0, trial.w as f32) as usize;
+            let y0 = ((r.y - grow) * trial.scale).floor().clamp(0.0, trial.h as f32) as usize;
+            let y1 = ((r.y + r.h + grow) * trial.scale).ceil().clamp(0.0, trial.h as f32) as usize;
+            (x0, x1, y0, y1)
+        };
+        let within = |boxes: &[(usize, usize, usize, usize)], x: usize, y: usize| boxes.iter().any(|(x0, x1, y0, y1)| x >= *x0 && x < *x1 && y >= *y0 && y < *y1);
+        // A letter only partly under an area is taken out whole, so the rest of its
+        // shape is expected to go too.
+        let mut blacked: Vec<_> = areas.iter().map(|a| dots(a, 1.5)).collect();
+        blacked.extend(trial.letters_before.iter().filter(|c| is_covered(c, user)).map(|c| dots(&geometry.rect_to_view(&c.rect), 1.5)));
+        let mut reset: Vec<_> = Vec::new();
+        for object in &hit {
+            let mut all = trial.letters_before.iter().filter(|c| c.object == *object);
+            let first = all.next()?.rect;
+            let around = all.fold(first, |a, c| pdfium::UserRect { left: a.left.min(c.rect.left), bottom: a.bottom.min(c.rect.bottom), right: a.right.max(c.rect.right), top: a.top.max(c.rect.top) });
+            reset.push(dots(&geometry.rect_to_view(&around), 2.0));
+        }
+        let (mut far, mut near, mut near_room) = (0usize, 0usize, 0usize);
+        for y in 0..trial.h {
+            for x in 0..trial.w {
+                if within(&blacked, x, y) {
+                    continue;
+                }
+                if within(&reset, x, y) {
+                    near_room += 1;
+                    near += usize::from(trial.differs(y * trial.w + x, 150));
+                } else {
+                    far += usize::from(trial.differs(y * trial.w + x, 60));
+                }
+            }
+        }
+        if log {
+            eprintln!("redact check: page {} far {far} near {near} of {near_room}", page + 1);
+        }
+        Some(far <= 12 && near * 100 <= near_room)
     }
 
     /// Lets go of everything kept for undoing text edits. Called when the pages are
@@ -850,6 +1411,9 @@ impl<'a> Worker<'a> {
             Request::ScanPicture { doc, page, reply } => {
                 let _ = reply.send(self.scan_picture(doc, page));
             }
+            Request::Redact { doc, page, areas, reply } => {
+                let _ = reply.send(self.redact(doc, page, areas));
+            }
             Request::UndoText { doc, redo, reply } => {
                 let _ = reply.send(self.undo_text(doc, redo));
             }
@@ -922,7 +1486,14 @@ impl<'a> Worker<'a> {
             loaded_fonts: Vec::new(),
             text_undo: Vec::new(),
             text_redo: Vec::new(),
+            origin: (0..info.page_count).map(Some).collect(),
+            source: None,
+            captured: HashSet::new(),
+            rewrites: HashMap::new(),
+            spaced: HashMap::new(),
+            codes: HashMap::new(),
             document,
+            backing: None,
         };
         Ok((doc, info))
     }
@@ -951,26 +1522,7 @@ impl<'a> Worker<'a> {
             name.to_string_lossy(),
             std::process::id()
         ));
-        let written = std::fs::File::create(&temp).map_err(io).and_then(|file| {
-            let file = doc.document.save(file).map_err(|()| {
-                Error::Io(format!("{}: could not write the file", target.display()))
-            })?;
-            file.sync_all().map_err(io)
-        });
-        // Read the new file back before it replaces anything: if it does not open with the
-        // same pages, the original is left exactly as it was.
-        let checked = written.and_then(|()| {
-            let reread = self
-                .load(id, &temp, password.as_deref())
-                .map(|(_, info)| info.page_count);
-            if reread == Ok(doc.page_count) {
-                Ok(())
-            } else {
-                Err(Error::Engine(
-                    "the saved file did not read back correctly, so the original was kept".into(),
-                ))
-            }
-        });
+        let checked = self.write_copy(id, doc, &temp, &target);
         if let Err(e) = checked.and_then(|()| std::fs::rename(&temp, &target).map_err(io)) {
             let _ = std::fs::remove_file(&temp);
             return Err(e);
@@ -981,6 +1533,64 @@ impl<'a> Worker<'a> {
         let (fresh, info) = self.load(id, &target, password.as_deref())?;
         self.docs.insert(id, fresh);
         Ok(info)
+    }
+
+    /// Writes the document as it stands to `temp`, puts back the letter spacing PDFium
+    /// drops from changed pages, and reads the result back to be sure it opens with
+    /// the same pages. `target` is only used to word errors.
+    fn write_copy(&self, id: DocId, doc: &OpenDoc<'a>, temp: &Path, target: &Path) -> Result<()> {
+        let io = |e: std::io::Error| Error::Io(format!("{}: {e}", target.display()));
+        let reads_back = |file: &Path| self.load(id, file, doc.password.as_deref()).map(|(_, info)| info.page_count) == Ok(doc.page_count);
+        std::fs::File::create(temp).map_err(io).and_then(|file| {
+            let file = doc.document.save(file).map_err(|()| Error::Io(format!("{}: could not write the file", target.display())))?;
+            file.sync_all().map_err(io)
+        })?;
+        // Read the new file back before it replaces anything: if it does not open with the
+        // same pages, the original is left exactly as it was.
+        if !reads_back(temp) {
+            return Err(Error::Engine("the saved file did not read back correctly, so the original was kept".into()));
+        }
+        let wanted = doc.wanted_spacing();
+        if !wanted.is_empty() {
+            // The spacing goes into a second copy, which only takes the first one's
+            // place if it too reads back; otherwise the file is kept as PDFium wrote it.
+            if let Ok(Some(spaced)) = spacing::restore(temp, doc.password.as_deref(), &wanted) {
+                let second = temp.with_extension("spaced");
+                let good = std::fs::write(&second, spaced).is_ok() && reads_back(&second) && std::fs::rename(&second, temp).is_ok();
+                if !good {
+                    let _ = std::fs::remove_file(&second);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes the file the document is read from agree with the document in memory,
+    /// when pages hold letter spacing that only saving can put back: the document is
+    /// written to a working copy and read again from there. The user's own file is
+    /// not touched. Needed before pages are rearranged, which lets go of every page.
+    fn settle(&mut self, id: DocId) -> Result<()> {
+        let doc = self.docs.get(&id).ok_or(Error::UnknownDocument)?;
+        if doc.spaced.is_empty() {
+            return Ok(());
+        }
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().join("pdf-reader-working");
+        std::fs::create_dir_all(&dir).map_err(|e| Error::Io(e.to_string()))?;
+        let copy = dir.join(format!("{}-{}-{}.pdf", std::process::id(), id, NEXT.fetch_add(1, Ordering::Relaxed)));
+        let written = self.write_copy(id, doc, &copy, &doc.path).and_then(|()| self.load(id, &copy, doc.password.as_deref()));
+        match written {
+            Ok((mut fresh, _)) => {
+                fresh.path = doc.path.clone();
+                fresh.backing = Some(Backing(copy));
+                self.docs.insert(id, fresh);
+                Ok(())
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&copy);
+                Err(e)
+            }
+        }
     }
 
     fn scan_picture(&mut self, id: DocId, page: u32) -> Result<Option<(ocr::GrayImage, f32)>> {
@@ -1012,7 +1622,13 @@ impl<'a> Worker<'a> {
     }
 
     fn add_hidden_text(&mut self, id: DocId, page: u32, lines: Vec<ocr::HiddenLine>) -> Result<u32> {
+        let lib = self.lib;
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        doc.page(page)?;
+        doc.keep_spacing(page);
+        if !doc.survives_rewrite(lib, page) {
+            return Err(Error::BadRequest(FRAGILE_PAGE.into()));
+        }
         doc.page(page)?;
         let loaded = doc.pages.front().unwrap();
         let g = &loaded.geometry;
@@ -1065,7 +1681,13 @@ impl<'a> Worker<'a> {
     }
 
     fn edit_text(&mut self, id: DocId, page: u32, edit: TextEdit) -> Result<TextEditResult> {
+        let lib = self.lib;
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        doc.page(page)?;
+        doc.keep_spacing(page);
+        if !doc.survives_rewrite(lib, page) {
+            return Err(Error::BadRequest(FRAGILE_PAGE.into()));
+        }
         doc.page(page)?;
         if doc.font_chars.is_none() {
             doc.font_chars = Some(textedit::font_chars(&doc.document, doc.page_count));
@@ -1177,6 +1799,48 @@ impl<'a> Worker<'a> {
         Ok(TextEditResult { lines, substituted })
     }
 
+    fn redact(&mut self, id: DocId, page: u32, areas: Vec<Rect>) -> Result<Redacted> {
+        let lib = self.lib;
+        let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        doc.page(page)?;
+        // Earlier versions of edited text are kept for Undo; they go first, or the
+        // words being blacked out could live on in them.
+        doc.forget_text_history();
+        doc.keep_spacing(page);
+        doc.page(page)?;
+        let loaded = doc.pages.front().unwrap();
+        let areas: Vec<Rect> = areas.into_iter().filter(|a| a.w > 0.5 && a.h > 0.5).collect();
+        let user: Vec<pdfium::UserRect> = areas.iter().map(|a| loaded.geometry.rect_to_user(a)).collect();
+        if user.is_empty() {
+            return Err(Error::BadRequest("there is nothing marked to black out".into()));
+        }
+        if user.iter().any(|a| loaded.page.has_form_control_touching(a)) {
+            return Err(Error::BadRequest("a box of the form lies under this area, and what is typed in it would stay in the file; empty the box or leave it out of the area".into()));
+        }
+        // The careful way keeps the page as it is and takes out only what lies under
+        // the areas. It is tried on a copy first; if the copy does not come out
+        // right, the page is instead turned into a picture and painted over, which
+        // always works and leaves nothing behind.
+        let careful = doc.survives_rewrite(lib, page) && doc.try_redact(lib, page, &areas, &user).unwrap_or(false);
+        doc.page(page)?;
+        let loaded = doc.pages.front().unwrap();
+        let none = HashMap::new();
+        let done = if careful { redact_objects(&doc.document, &loaded.page, &user, doc.codes.get(&page).unwrap_or(&none)).ok() } else { None };
+        let done = match done {
+            Some(done) => done,
+            None => {
+                let annotations = redact_as_picture(&doc.document, &loaded.page, &user)?;
+                // The picture has no letter spacing to keep.
+                doc.spaced.remove(&page);
+                doc.codes.remove(&page);
+                Redacted { annotations, as_picture: true, ..Redacted::default() }
+            }
+        };
+        doc.text.retain(|(p, _)| *p != page);
+        doc.search_text.remove(&page);
+        Ok(done)
+    }
+
     fn undo_text(&mut self, id: DocId, redo: bool) -> Result<Option<TextUndone>> {
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
         let Some(change) = (if redo { doc.text_redo.pop() } else { doc.text_undo.pop() }) else {
@@ -1211,7 +1875,13 @@ impl<'a> Worker<'a> {
     }
 
     fn add_text(&mut self, id: DocId, page: u32, new: NewText) -> Result<TextEditResult> {
+        let lib = self.lib;
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
+        doc.page(page)?;
+        doc.keep_spacing(page);
+        if !doc.survives_rewrite(lib, page) {
+            return Err(Error::BadRequest(FRAGILE_PAGE.into()));
+        }
         doc.page(page)?;
         let bad = |why: &str| Error::BadRequest(why.to_owned());
         let text = textedit::clean(&new.text);
@@ -1409,6 +2079,7 @@ impl<'a> Worker<'a> {
 
     fn edit_pages(&mut self, id: DocId, edit: PageEdit) -> Result<DocInfo> {
         let lib = self.lib;
+        self.settle(id)?;
         let doc = self.docs.get_mut(&id).ok_or(Error::UnknownDocument)?;
         let count = doc.page_count;
         // Check everything first, so a refused request changes nothing.
@@ -1455,6 +2126,7 @@ impl<'a> Worker<'a> {
         // Loaded pages and cached text belong to the old page order.
         doc.forget_text_history();
         doc.pages.clear();
+        doc.codes.clear();
         doc.text.clear();
         doc.search_text.clear();
 
@@ -1484,10 +2156,39 @@ impl<'a> Worker<'a> {
                 !all.is_empty() && doc.document.import_pages(other, &all, *at)
             }
         };
+        // Which page of the file each page now is.
+        if ok {
+            match &edit {
+                PageEdit::Rotate { .. } => {}
+                PageEdit::Delete { pages } => {
+                    let mut at = 0;
+                    doc.origin.retain(|_| {
+                        at += 1;
+                        !pages.contains(&(at - 1))
+                    });
+                }
+                PageEdit::Move { pages, to } => {
+                    let moved: Vec<Option<u32>> = pages.iter().map(|p| doc.origin[*p as usize]).collect();
+                    let mut at = 0;
+                    doc.origin.retain(|_| {
+                        at += 1;
+                        !pages.contains(&(at - 1))
+                    });
+                    let to = (*to as usize).min(doc.origin.len());
+                    doc.origin.splice(to..to, moved);
+                }
+                PageEdit::Insert { at, .. } => {
+                    let added = insert.as_ref().map_or(0, |other| other.page_count()) as usize;
+                    let at = (*at as usize).min(doc.origin.len());
+                    doc.origin.splice(at..at, std::iter::repeat_n(None, added));
+                }
+            }
+        }
         drop(insert);
 
         let info = describe(id, &doc.path, &doc.document)?;
         doc.page_count = info.page_count;
+        doc.origin.resize(info.page_count as usize, None);
         if !ok {
             return Err(Error::Engine("the pages could not be changed".into()));
         }
