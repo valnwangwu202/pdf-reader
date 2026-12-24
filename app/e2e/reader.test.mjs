@@ -313,6 +313,28 @@ describe("a long document", () => {
     await app.waitFor(`return document.querySelectorAll('.page[data-page="249"] canvas.tile').length > 0`, { what: "tiles on page 250" });
   });
 
+  it("sets every sharp piece of a page exactly where it belongs", async () => {
+    // Zoomed in, a page is made of several pieces side by side and one under another.
+    await app.run(`window.__viewer.setZoom(2.6)`);
+    await app.waitFor(
+      `const v = window.__viewer; const p = v.pages.get(v.getState().page);
+       return !!p && !!p.layer && p.layer.tiles.size >= 4 && [...p.layer.tiles.values()].every((t) => t.loaded) && !p.stale`,
+      { what: "a page drawn in several pieces" },
+    );
+    const wrong = await app.run(
+      `const v = window.__viewer; const p = v.pages.get(v.getState().page); const out = [];
+       const page = p.el.getBoundingClientRect();
+       for (const t of p.layer.tiles.values()) {
+         const r = t.canvas.getBoundingClientRect();
+         const x = page.left + t.spec.x / devicePixelRatio, y = page.top + t.spec.y / devicePixelRatio;
+         if (Math.abs(r.left - x) > 1 || Math.abs(r.top - y) > 1) out.push([t.spec.col, t.spec.row, Math.round(r.left - x), Math.round(r.top - y)]);
+       }
+       return out;`,
+    );
+    assert.deepEqual(wrong, [], "pieces out of place (column, row, x off, y off)");
+    await app.run(`window.__viewer.setFit("width")`);
+  });
+
   it("stays responsive while scrolling quickly through many pages", async () => {
     const result = await app.runAsync(
       `const v = document.querySelector('.viewer');

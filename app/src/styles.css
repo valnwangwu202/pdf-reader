@@ -498,7 +498,8 @@ select:focus-visible,
   transform-origin: 0 0;
 }
 
-.tile {
+/* A sharp piece of a page. Named in full so no other "tile" style can move it. */
+canvas.tile {
   position: absolute;
   display: block;
 }
@@ -1669,11 +1670,11 @@ textarea.field {
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 10px;
 }
-.tile {
+.tiles > .tile {
   position: relative;
   min-width: 0;
 }
-.tile .recent-item {
+.tiles > .tile .recent-item {
   height: 100%;
   padding: 8px;
   gap: 2px;
@@ -1681,7 +1682,7 @@ textarea.field {
   border-radius: 9px;
   background: var(--surface);
 }
-.tile .recent-item:hover {
+.tiles > .tile .recent-item:hover {
   background: var(--hover);
 }
 .tile-picture {
@@ -1700,7 +1701,7 @@ textarea.field {
   object-fit: cover;
   object-position: top;
 }
-.tile .recent-name {
+.tiles > .tile .recent-name {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1722,7 +1723,7 @@ textarea.field {
   width: 12px;
   height: 12px;
 }
-.tile:hover .tile-remove,
+.tiles > .tile:hover .tile-remove,
 .tile-remove:focus-visible {
   opacity: 1;
 }
