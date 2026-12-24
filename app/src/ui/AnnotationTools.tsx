@@ -12,6 +12,7 @@ import {
   IconRect,
   IconRedo,
   IconSave,
+  IconSign,
   IconStrike,
   IconText,
   IconUnderline,
@@ -32,6 +33,8 @@ interface Props {
   onUndo(): void;
   onRedo(): void;
   onSave(): void;
+  /** Opens the signature pad. */
+  onSign(): void;
 }
 
 const TOOLS: { tool: Tool; title: string; icon: ReactNode }[] = [
@@ -77,6 +80,9 @@ export function AnnotationTools(props: Props) {
           {t.icon}
         </button>
       ))}
+      <button className={tool === "sign" ? "tool active sign-button" : "tool sign-button"} title="Sign: draw your signature and place it" onClick={props.onSign}>
+        <IconSign />
+      </button>
       <div className="style-menu" ref={menu}>
         <button className="tool style-button" disabled={!style} title="Colour and thickness" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
           <span className="swatch" style={{ background: style?.color ?? "transparent" }} />

@@ -10,6 +10,8 @@ import { AnnotationPopup } from "./AnnotationPopup";
 import { AnnotationTools } from "./AnnotationTools";
 import { Comments } from "./Comments";
 import { PrintDialog } from "./PrintDialog";
+import { SignatureDialog } from "./SignatureDialog";
+import { loadSignature, saveSignature, type Signature } from "../annotations/signature";
 import { FindBar } from "./FindBar";
 import { Outline } from "./Outline";
 import { Thumbnails } from "./Thumbnails";
@@ -56,6 +58,8 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
   const [findOpen, setFindOpen] = useState(false);
   const [findFocus, setFindFocus] = useState(0);
   const [printOpen, setPrintOpen] = useState(false);
+  const [signOpen, setSignOpen] = useState(false);
+  const [signature, setSignature] = useState<Signature | null>(loadSignature);
 
   const callbacks = useRef({ onOpenUrl, onNotice, onDirtyChange, onSaved, onPagesChanged, registerSave });
   callbacks.current = { onOpenUrl, onNotice, onDirtyChange, onSaved, onPagesChanged, registerSave };
@@ -295,7 +299,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
         event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement;
       const key = event.key.toLowerCase();
 
-      if (printOpen) return; // the print dialog has the keyboard
+      if (printOpen || signOpen) return; // a dialog has the keyboard
       if (mod && key === "s") {
         event.preventDefault();
         if (event.shiftKey || edits.dirty) void save(event.shiftKey);
@@ -367,7 +371,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, findOpen, find, toggleSidebar, copySelection, closeFind, doc, printOpen, openPrint, edits.dirty, save, store, fail]);
+  }, [active, findOpen, find, toggleSidebar, copySelection, closeFind, doc, printOpen, signOpen, openPrint, edits.dirty, save, store, fail]);
 
   return (
     <div className="doc" hidden={!active}>
@@ -401,6 +405,7 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
           onUndo={() => void store.undo().catch(fail)}
           onRedo={() => void store.redo().catch(fail)}
           onSave={() => void save(false)}
+          onSign={() => setSignOpen(true)}
         />
       </Toolbar>
       {picked && pickedAnnotation && (
@@ -417,6 +422,31 @@ export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl
             else void store.restyle(picked.id, { contents: text }).catch(fail);
           }}
           onDelete={() => void store.remove(picked.id).catch(fail)}
+        />
+      )}
+      {signOpen && (
+        <SignatureDialog
+          saved={signature}
+          onForget={() => {
+            saveSignature(null);
+            setSignature(null);
+          }}
+          onUse={(made) => {
+            saveSignature(made);
+            setSignature(made);
+            setSignOpen(false);
+            const instance = viewer.current;
+            if (!instance) return;
+            instance.setSignature(made);
+            instance.setTool("sign");
+            setToolState("sign");
+            instance.focus();
+            callbacks.current.onNotice("Click where the signature should go.");
+          }}
+          onClose={() => {
+            setSignOpen(false);
+            viewer.current?.focus();
+          }}
         />
       )}
       {printOpen && (

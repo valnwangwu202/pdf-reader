@@ -1,5 +1,6 @@
 // The scrolling page view. Written against the DOM directly rather than as React
 // components because it redraws on every scroll frame and manages its own canvases.
+import { place as placeSignature, type Signature } from "../annotations/signature";
 import { annotationAt, arrowStrokes, clampRect, simplifyStroke } from "../annotations/shapes";
 import type { AnnotationStore } from "../annotations/store";
 import {
@@ -51,7 +52,7 @@ export interface ViewerCallbacks {
 
 export type MarkupTool = "highlight" | "underline" | "strikeout" | "squiggly";
 export type DrawTool = "pen" | "line" | "arrow" | "rectangle" | "ellipse";
-export type Tool = "select" | MarkupTool | DrawTool | "note" | "text";
+export type Tool = "select" | MarkupTool | DrawTool | "note" | "text" | "sign";
 
 export interface ToolStyle {
   /** "#rrggbb" */
@@ -85,6 +86,9 @@ type TouchState =
   | { mode: "pinch"; spread: number; zoom: number; middle: { x: number; y: number } }
   /** The finger is working the chosen tool, as a mouse would. */
   | { mode: "tool" };
+
+/** Signatures go on in dark blue-black, like pen ink. */
+const SIGNATURE_INK = "#10206b";
 
 /** How far a finger may wander and still count as a tap, in pixels. */
 const TAP_SLOP = 8;
@@ -190,6 +194,7 @@ export class Viewer {
   /** Type size for new text boxes, in points. */
   private textSize = 14;
   private gesture: Gesture | null = null;
+  private signature: Signature | null = null;
   /** Fingers on the screen right now, by pointer id. */
   private readonly fingers = new Map<number, { x: number; y: number }>();
   private touch: TouchState | null = null;
@@ -395,11 +400,16 @@ export class Viewer {
     if (this.tool === tool) return;
     this.tool = tool;
     this.gesture = null;
-    this.root.classList.toggle("drawing", DRAW_TOOLS.includes(tool) || tool === "note");
+    this.root.classList.toggle("drawing", DRAW_TOOLS.includes(tool) || tool === "note" || tool === "sign");
     this.root.classList.toggle("typing", tool === "text");
     this.root.classList.toggle("marking", MARKUP_TOOLS.includes(tool));
     if (tool !== "select") this.selectAnnotation(null);
     for (const view of this.pages.values()) this.drawMarks(view);
+  }
+
+  /** The signature the "sign" tool stamps where the page is clicked. */
+  setSignature(signature: Signature | null): void {
+    this.signature = signature;
   }
 
   setStyle(style: ToolStyle): void {
@@ -1499,6 +1509,17 @@ export class Viewer {
     const onPage = where.x >= 0 && where.y >= 0 && where.x <= size.w && where.y <= size.h;
     this.pressedId = null;
 
+    if (this.tool === "sign") {
+      if (!onPage || !this.signature) return true;
+      const strokes = placeSignature(this.signature, where.x, where.y, size.w, size.h);
+      this.setTool("select");
+      this.callbacks.onToolChange?.("select");
+      void this.store
+        .add(where.page, { ...this.blankDraft("ink"), strokes, color: SIGNATURE_INK, width: 1.4 })
+        .then((made) => this.selectAnnotation(made.id))
+        .catch((e) => this.callbacks.onError?.(e));
+      return true;
+    }
     if (this.tool === "note") {
       if (!onPage) return true;
       const at = clampRect({ x: where.x, y: where.y, w: 20, h: 20 }, size.w, size.h);

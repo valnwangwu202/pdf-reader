@@ -174,6 +174,12 @@ export const IconInsert = () => (
     <path d="M13 4v5h5M12 12v6M9 15h6" />
   </Icon>
 );
+export const IconSign = () => (
+  <Icon>
+    <path d="M3 17c2.500-6 4.500-9 6-9 2 0 0 7 1.500 7 1.200 0 2-3 3.200-3 1 0 .8 2.500 2 2.500.8 0 1.500-.7 2.300-1.500" />
+    <path d="M3 21h18" />
+  </Icon>
+);
 export const IconText = () => (
   <Icon>
     <path d="M5 6V4h14v2M12 4v16M9 20h6" />

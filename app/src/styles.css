@@ -823,6 +823,42 @@ textarea.field {
   background: var(--bg);
 }
 
+.signature-dialog {
+  width: min(520px, 94vw);
+}
+
+.signature-pad {
+  display: block;
+  width: 100%;
+  aspect-ratio: 460 / 180;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  margin-bottom: 10px;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.signature-pad.saved {
+  cursor: default;
+  aspect-ratio: auto;
+  max-height: 180px;
+}
+
+.signature-pad path {
+  fill: none;
+  stroke: #10206b;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.signature-line {
+  stroke: #c9c9d1;
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+
 .modal-error {
   margin-top: 8px !important;
   color: var(--accent) !important;
