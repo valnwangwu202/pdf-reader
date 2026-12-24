@@ -20,6 +20,8 @@ interface Props {
   doc: DocInfo;
   backend: Backend;
   active: boolean;
+  /** False when the row of tools is folded away. */
+  toolbarOpen: boolean;
   /** Where the document is saved now; changes after "Save As". */
   path: string;
   onOpenUrl(url: string): void;
@@ -37,7 +39,7 @@ interface Props {
 type Panel = "pages" | "bookmarks" | "comments";
 
 /** One open document: its toolbar, side panel, page view and find bar. */
-export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, onDirtyChange, onSaved, onPagesChanged, registerSave }: Props) {
+export function DocumentTab({ doc, backend, active, toolbarOpen, path, onOpenUrl, onNotice, onDirtyChange, onSaved, onPagesChanged, registerSave }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const viewer = useRef<Viewer | null>(null);
   const previews = useMemo(() => new PreviewCache(doc, backend), [doc, backend]);
@@ -370,6 +372,7 @@ export function DocumentTab({ doc, backend, active, path, onOpenUrl, onNotice, o
   return (
     <div className="doc" hidden={!active}>
       <Toolbar
+        collapsed={!toolbarOpen}
         page={view.page}
         pageCount={doc.pageCount}
         zoom={view.zoom}

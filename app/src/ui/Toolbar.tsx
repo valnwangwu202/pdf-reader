@@ -3,6 +3,8 @@ import type { FitMode } from "../lib/layout";
 import { IconDown, IconMinus, IconPlus, IconPrint, IconSearch, IconSidebar, IconUp } from "./icons";
 
 interface Props {
+  /** Folded away to leave more room for the page. */
+  collapsed?: boolean;
   page: number;
   pageCount: number;
   zoom: number;
@@ -36,7 +38,7 @@ export function Toolbar(props: Props) {
   const selectValue = fit === "width" ? "fit-width" : fit === "page" ? "fit-page" : "custom";
 
   return (
-    <div className="toolbar">
+    <div className={props.collapsed ? "toolbar collapsed" : "toolbar"}>
       <button className={props.sidebarOpen ? "tool active" : "tool"} onClick={props.onToggleSidebar} title="Show or hide the side panel (F4)">
         <IconSidebar />
       </button>

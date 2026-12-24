@@ -8,7 +8,7 @@ import { backend, describeError, isEngineError, type DocInfo } from "../backend"
 import { addRecentFile, fileName, folderName, recentFiles, removeRecentFile } from "../lib/storage";
 import { DocumentTab } from "./DocumentTab";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { IconClose, IconOpen, IconPlus } from "./icons";
+import { IconClose, IconDown, IconOpen, IconPlus, IconUp } from "./icons";
 
 interface Tab {
   key: number;
@@ -36,6 +36,14 @@ export function App() {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeKey, setActiveKey] = useState<number | null>(null);
   const [recent, setRecent] = useState<string[]>(recentFiles);
+  // The row of tools can be folded away to leave more room for the page.
+  const [toolbarOpen, setToolbarOpen] = useState(() => localStorage.getItem("toolbar") !== "closed");
+  const toggleToolbar = useCallback(() => {
+    setToolbarOpen((open) => {
+      localStorage.setItem("toolbar", open ? "closed" : "open");
+      return !open;
+    });
+  }, []);
   const [notice, setNotice] = useState<string | null>(null);
   const [password, setPassword] = useState<PasswordRequest | null>(null);
   const [dropping, setDropping] = useState(false);
@@ -218,6 +226,9 @@ export function App() {
       if (mod && key === "o") {
         event.preventDefault();
         void chooseFiles();
+      } else if (key === "f8") {
+        event.preventDefault();
+        toggleToolbar();
       } else if (mod && key === "w") {
         event.preventDefault();
         if (activeKey !== null) void closeTab(activeKey);
@@ -232,7 +243,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeKey, chooseFiles, closeTab]);
+  }, [activeKey, chooseFiles, closeTab, toggleToolbar]);
 
   return (
     <div className="app" onContextMenu={(e) => e.preventDefault()}>
@@ -264,6 +275,17 @@ export function App() {
         <button className="tab-new" onClick={() => void chooseFiles()} title="Open a PDF (Ctrl+O)">
           <IconPlus />
         </button>
+        <div className="tool-spacer" />
+        {tabs.length > 0 && (
+          <button
+            className="tab-new toolbar-toggle"
+            onClick={toggleToolbar}
+            aria-expanded={toolbarOpen}
+            title={toolbarOpen ? "Hide the toolbar (F8)" : "Show the toolbar (F8)"}
+          >
+            {toolbarOpen ? <IconUp /> : <IconDown />}
+          </button>
+        )}
       </div>
 
       <div className="stage">
@@ -273,6 +295,7 @@ export function App() {
               doc={tab.doc}
               backend={backend}
               active={tab.key === activeKey}
+              toolbarOpen={toolbarOpen}
               path={tab.path}
               onOpenUrl={(url) => void confirmOpenUrl(url)}
               onNotice={showNotice}

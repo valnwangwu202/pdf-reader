@@ -244,6 +244,21 @@ describe("opening a document", () => {
     assert.ok(await app.run(`return document.querySelectorAll('.thumb')[2].classList.contains('current')`));
     await save(app, "thumbnails");
   });
+
+  it("folds the toolbar away and brings it back", async () => {
+    const height = () => app.run(`return document.querySelector('.doc:not([hidden]) .viewer').clientHeight`);
+    const shown = () => app.run(`return getComputedStyle(document.querySelector('.doc:not([hidden]) .toolbar')).display !== 'none'`);
+    const before = await height();
+    assert.equal(await shown(), true);
+    await app.click(".toolbar-toggle");
+    await app.waitFor(`return getComputedStyle(document.querySelector('.doc:not([hidden]) .toolbar')).display === 'none'`, { what: "toolbar hidden" });
+    assert.equal(await height(), before + 40, "the page gets the room");
+    await save(app, "toolbar-collapsed");
+    // F8 does the same from the keyboard.
+    await app.keys("\uE038");
+    await app.waitFor(`return getComputedStyle(document.querySelector('.doc:not([hidden]) .toolbar')).display !== 'none'`, { what: "toolbar back" });
+    assert.equal(await height(), before);
+  });
 });
 
 describe("a long document", () => {

@@ -186,6 +186,10 @@ select:focus-visible,
   flex: none;
 }
 
+.toolbar.collapsed {
+  display: none;
+}
+
 .tool {
   display: grid;
   place-items: center;
