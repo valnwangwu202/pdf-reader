@@ -41,6 +41,23 @@ fn database() -> &'static Database {
     })
 }
 
+/// The installed family a PDF's font name refers to, spelled the way the computer
+/// lists it ("CascadiaMono" in a file is "Cascadia Mono" in the font list).
+pub fn installed_family(name: &str) -> Option<String> {
+    static NAMES: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
+    let squeeze = |n: &str| n.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let names = NAMES.get_or_init(|| {
+        let mut names = std::collections::HashMap::new();
+        for face in database().faces() {
+            let Some((family, _)) = face.families.first() else { continue };
+            names.entry(squeeze(family)).or_insert_with(|| family.clone());
+            names.entry(squeeze(&face.post_script_name)).or_insert_with(|| family.clone());
+        }
+        names
+    });
+    names.get(&squeeze(name)).cloned()
+}
+
 /// Families that are drawn to the same measurements, so one can stand in for another
 /// without the text changing width.
 const TWINS: &[&[&str]] = &[
@@ -110,14 +127,15 @@ fn usable(data: &[u8], index: u32, text: &str) -> bool {
     text.chars().filter(|c| !c.is_whitespace()).all(|c| face.glyph_index(c).is_some())
 }
 
-/// The installed font closest to the one wanted, or None if no font can draw the text.
-pub fn closest(wanted: &Wanted) -> Option<Found> {
+/// The installed font closest to the one wanted, leaving out those in `skip`, or None
+/// if no other font can draw the text.
+pub fn closest(wanted: &Wanted, skip: &[ID]) -> Option<Found> {
     let db = database();
     let weight = if wanted.bold { Weight::BOLD } else { Weight::NORMAL };
     let style = if wanted.italic { Style::Italic } else { Style::Normal };
     for family in candidates(wanted.family, wanted.class) {
         let query = Query { families: &[Family::Name(&family)], weight, stretch: Stretch::Normal, style };
-        let Some(id) = db.query(&query) else { continue };
+        let Some(id) = db.query(&query).filter(|id| !skip.contains(id)) else { continue };
         let found = db.with_face_data(id, |data, index| usable(data, index, wanted.text).then(|| data.to_vec())).flatten();
         if let Some(data) = found {
             let family = db.face(id).and_then(|f| f.families.first().map(|(name, _)| name.clone())).unwrap_or(family);
@@ -126,7 +144,7 @@ pub fn closest(wanted: &Wanted) -> Option<Found> {
     }
     // Unusual characters (arrows, other alphabets): any font at all that has them.
     let text = wanted.text;
-    for face in db.faces() {
+    for face in db.faces().filter(|face| !skip.contains(&face.id)) {
         if let Some(Some(data)) = db.with_face_data(face.id, |data, index| usable(data, index, text).then(|| data.to_vec())) {
             let family = face.families.first().map(|(name, _)| name.clone()).unwrap_or_default();
             return Some(Found { id: face.id, family, data });
@@ -141,7 +159,8 @@ pub fn families() -> Vec<String> {
     let mut names: Vec<String> = db
         .faces()
         .filter(|face| face.index == 0)
-        .filter(|face| db.with_face_data(face.id, |data, index| usable(data, index, "")).unwrap_or(false))
+        // A font that cannot draw plain letters (symbols, ornaments) is no use for words.
+        .filter(|face| db.with_face_data(face.id, |data, index| usable(data, index, "Aa1")).unwrap_or(false))
         .filter_map(|face| face.families.first().map(|(name, _)| name.clone()))
         // Fonts whose names start with a dot or @ are system internals.
         .filter(|name| !name.starts_with(['.', '@']))
@@ -185,14 +204,25 @@ mod tests {
     }
 
     #[test]
+    fn spells_a_files_font_name_the_way_the_computer_does() {
+        for family in families().into_iter().take(40) {
+            let squeezed: String = family.chars().filter(|c| !c.is_whitespace()).collect();
+            assert_eq!(installed_family(&squeezed).as_deref(), Some(family.as_str()));
+        }
+        assert_eq!(installed_family("No Such Font Anywhere"), None);
+    }
+
+    #[test]
     fn finds_an_installed_font_that_can_draw_the_text() {
         // Whatever this machine has, something can draw plain Latin text.
-        let found = closest(&Wanted { family: "Arial", bold: false, italic: false, class: Class::Sans, text: "Hello, world" });
+        let found = closest(&Wanted { family: "Arial", bold: false, italic: false, class: Class::Sans, text: "Hello, world" }, &[]);
         if families().is_empty() {
             assert!(found.is_none());
             return;
         }
         let found = found.expect("an installed font");
+        let other = closest(&Wanted { family: "Arial", bold: false, italic: false, class: Class::Sans, text: "Hello, world" }, &[found.id]);
+        assert!(other.is_none_or(|o| o.id != found.id), "a font that was passed over is not offered again");
         assert!(!found.data.is_empty());
         assert!(families().iter().any(|f| *f == found.family), "{} is in the list offered", found.family);
     }

@@ -481,6 +481,56 @@ struct OpenDoc<'a> {
     document: Document<'a>,
 }
 
+/// Sets `wanted.text` on the page in the closest installed font, and returns the new
+/// text as it reads back, with the family used. A font whose letters do not read back
+/// as typed (some number them oddly) is passed over for the next closest.
+#[allow(clippy::too_many_arguments)]
+fn set_in_installed_font(
+    document: &Document,
+    loaded_fonts: &mut Vec<(fontdb::ID, usize)>,
+    page: &pdfium::Page,
+    wanted: &fonts::Wanted,
+    nominal: f32,
+    matrix: [f32; 6],
+    color: [u8; 3],
+    before: Option<usize>,
+) -> Result<(pdfium::TextPiece, String)> {
+    let squeezed = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut passed_over: Vec<fontdb::ID> = Vec::new();
+    let mut attempt = |skip: &[fontdb::ID], must_read_back: bool| -> Result<std::result::Result<(pdfium::TextPiece, String), fontdb::ID>> {
+        let found = fonts::closest(wanted, skip).ok_or_else(|| Error::BadRequest("no font on this computer can draw those characters".into()))?;
+        let font = match loaded_fonts.iter().find(|(id, _)| *id == found.id) {
+            Some((_, font)) => *font,
+            None => {
+                let font = document.load_font(&found.data).ok_or_else(|| Error::Engine("the font could not be used".into()))?;
+                loaded_fonts.push((found.id, font));
+                font
+            }
+        };
+        let object = page
+            .make_text(document, &pdfium::FontSource::Loaded(font), nominal, matrix, color, wanted.text, before)
+            .ok_or_else(|| Error::Engine("the text could not be set".into()))?;
+        match page.text_pieces().into_iter().find(|p| p.object == object) {
+            Some(piece) if !must_read_back || squeezed(&piece.text) == squeezed(wanted.text) => Ok(Ok((piece, found.family))),
+            Some(_) | None if must_read_back => {
+                page.remove_objects(&[object]);
+                Ok(Err(found.id))
+            }
+            _ => Err(Error::Engine("the text could not be set".into())),
+        }
+    };
+    for _ in 0..4 {
+        match attempt(&passed_over, true) {
+            Ok(Ok(done)) => return Ok(done),
+            Ok(Err(id)) => passed_over.push(id),
+            // No further font can draw it: settle for the closest after all.
+            Err(_) if !passed_over.is_empty() => break,
+            Err(e) => return Err(e),
+        }
+    }
+    attempt(&[], false)?.map_err(|_| Error::Engine("the text could not be set".into()))
+}
+
 impl Drop for OpenDoc<'_> {
     fn drop(&mut self) {
         // Pages go first: their text may still be using the fonts.
@@ -893,22 +943,10 @@ impl<'a> Worker<'a> {
                     class: fonts::class_of(&first.font, first.flags & 1 != 0, first.flags & 2 != 0),
                     text: &text,
                 };
-                let found = fonts::closest(&wanted).ok_or_else(|| bad("no font on this computer can draw those characters"))?;
-                let font = match doc.loaded_fonts.iter().find(|(id, _)| *id == found.id) {
-                    Some((_, font)) => *font,
-                    None => {
-                        let font = doc.document.load_font(&found.data).ok_or_else(|| Error::Engine("the font could not be used".into()))?;
-                        doc.loaded_fonts.push((found.id, font));
-                        font
-                    }
-                };
-                let object = loaded
-                    .page
-                    .make_text(&doc.document, &pdfium::FontSource::Loaded(font), nominal, matrix, color, &text, Some(first.object))
-                    .ok_or_else(|| Error::Engine("the text could not be changed".into()))?;
-                made = loaded.page.text_pieces().into_iter().find(|p| p.object == object);
-                if edit.font.as_deref() != Some(found.family.as_str()) {
-                    substituted = Some(found.family);
+                let (piece, used) = set_in_installed_font(&doc.document, &mut doc.loaded_fonts, &loaded.page, &wanted, nominal, matrix, color, Some(first.object))?;
+                made = Some(piece);
+                if edit.font.as_deref() != Some(used.as_str()) {
+                    substituted = Some(used);
                 }
             }
             if let Some(piece) = &made {
@@ -945,22 +983,10 @@ impl<'a> Worker<'a> {
             return Err(bad("that spot is not on the page"));
         }
         let wanted = fonts::Wanted { family: &new.font, bold: new.bold, italic: new.italic, class: fonts::class_of(&new.font, false, false), text: &text };
-        let found = fonts::closest(&wanted).ok_or_else(|| bad("no font on this computer can draw those characters"))?;
-        let font = match doc.loaded_fonts.iter().find(|(id, _)| *id == found.id) {
-            Some((_, font)) => *font,
-            None => {
-                let font = doc.document.load_font(&found.data).ok_or_else(|| Error::Engine("the font could not be used".into()))?;
-                doc.loaded_fonts.push((found.id, font));
-                font
-            }
-        };
-        let substituted = (!found.family.eq_ignore_ascii_case(&new.font)).then_some(found.family);
         let color = annotations::parse_color(&new.color).unwrap_or([0, 0, 0]);
         let matrix = g.text_matrix(new.x, new.y);
-        loaded
-            .page
-            .make_text(&doc.document, &pdfium::FontSource::Loaded(font), new.size, matrix, color, &text, None)
-            .ok_or_else(|| Error::Engine("the text could not be added".into()))?;
+        let (_, used) = set_in_installed_font(&doc.document, &mut doc.loaded_fonts, &loaded.page, &wanted, new.size, matrix, color, None)?;
+        let substituted = (!used.eq_ignore_ascii_case(&new.font)).then_some(used);
         loaded.page.generate_content();
         let lines = textedit::lines(&loaded.page.text_pieces(), &loaded.geometry).into_iter().map(|l| l.line).collect();
         doc.text.retain(|(p, _)| *p != page);

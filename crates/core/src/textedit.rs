@@ -43,8 +43,16 @@ pub fn font_chars(document: &Document, page_count: u32) -> FontChars {
 
 /// Typed text made safe to set: one line, no control characters.
 pub fn clean(text: &str) -> String {
-    let flat: String = text.chars().map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()).collect();
+    let flat: String = text.chars().map(|c| if c == '\n' || c == '\r' || c == '\t' || c == '\u{A0}' { ' ' } else { c }).filter(|c| !c.is_control()).collect();
     flat.trim().to_owned()
+}
+
+/// The everyday name of a font as the file names it, matched to an installed font's
+/// spelling where there is one.
+fn family_of(pdf_name: &str) -> String {
+    let guess = font_family(pdf_name);
+    let bare = pdf_name.split_once('+').map_or(pdf_name, |(_, rest)| rest);
+    crate::fonts::installed_family(bare).or_else(|| crate::fonts::installed_family(&guess)).unwrap_or(guess)
 }
 
 fn is_bold(piece: &TextPiece) -> bool {
@@ -103,7 +111,7 @@ pub fn lines(pieces: &[TextPiece], geometry: &PageGeometry) -> Vec<Line> {
                 rect: o.rect,
                 baseline: o.baseline,
                 text: o.text.trim().to_owned(),
-                font: font_family(&first.font),
+                font: family_of(&first.font),
                 size: (first.size * 10.0).round() / 10.0,
                 bold: is_bold(first),
                 italic: is_italic(first),

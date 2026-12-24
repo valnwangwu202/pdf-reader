@@ -640,6 +640,17 @@ pub struct StyledChar {
     pub angle: f32,
 }
 
+/// Fonts often draw the no-break space with the space's own shape, and the soft hyphen
+/// with the hyphen's, and files then report the rarer character for both. Read as the
+/// plain ones, so searching, copying and editing see what a person typed.
+fn plain_code(code: u32) -> u32 {
+    match code {
+        0x00A0 => 0x20,
+        0x00AD => 0x2D,
+        other => other,
+    }
+}
+
 /// The text drawn by one text object of the page: usually a line, a word or a fragment.
 pub struct TextPiece {
     /// PDFium's handle for the object, valid while the page stays loaded and unedited.
@@ -791,6 +802,7 @@ impl<'a> Page<'a> {
         let mut out = Vec::with_capacity(count as usize);
         for i in 0..count {
             let code = unsafe { self.lib.FPDFText_GetUnicode(text, i) };
+            let code = plain_code(code as u32);
             let ch = char::from_u32(code as u32)
                 .filter(|c| *c != '\0')
                 .unwrap_or('\u{FFFD}');
@@ -821,6 +833,7 @@ impl<'a> Page<'a> {
         let mut last_font: Option<(String, c_int, c_int, u32)> = None;
         for i in 0..count {
             let code = unsafe { lib.FPDFText_GetUnicode(text, i) };
+            let code = plain_code(code as u32);
             let ch = char::from_u32(code as u32)
                 .filter(|c| *c != '\0')
                 .unwrap_or('\u{FFFD}');
@@ -920,6 +933,7 @@ impl<'a> Page<'a> {
         for i in 0..count {
             let object = unsafe { lib.FPDFText_GetTextObject(text, i) };
             let code = unsafe { lib.FPDFText_GetUnicode(text, i) };
+            let code = plain_code(code as u32);
             let ch = char::from_u32(code as u32).filter(|c| *c != '\0').unwrap_or('\u{FFFD}');
             if object.is_null() {
                 // A space PDFium inferred between words belongs to the piece before it.

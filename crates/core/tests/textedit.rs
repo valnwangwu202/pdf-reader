@@ -179,7 +179,7 @@ fn a_chosen_font_size_and_colour_are_applied() {
     let result = e.edit_text(info.id, 0, request).unwrap();
     assert_eq!(result.substituted, None, "the font asked for was used");
     let changed = result.lines.iter().find(|l| l.text == "Big red words").unwrap();
-    assert_eq!(changed.font, family);
+    assert_eq!(changed.font, family, "the font is named as the computer lists it");
     assert!((changed.size - line.size * 2.0).abs() < 0.11);
     assert_eq!(changed.color, "#c00000");
     assert!(changed.bold);
@@ -210,6 +210,37 @@ fn new_words_can_be_added_anywhere_on_the_page() {
     let again = e.open(&path, None).unwrap();
     assert!(page_words(again.id).contains("Added later"));
     e.close(again.id).unwrap();
+}
+
+#[test]
+fn spaces_and_hyphens_read_back_plainly_whatever_the_font() {
+    // Many fonts (Arial and Times New Roman among them) draw the no-break space with the
+    // space's shape and the soft hyphen with the hyphen's; the words must still read as typed.
+    let e = engine();
+    let info = e.open(&copy_of("basic.pdf", "plain"), None).unwrap();
+    let mut y = 300.0;
+    let (mut tried, mut named) = (0, 0);
+    for family in Engine::font_families() {
+        let text = format!("A well-known phrase {}", y as u32);
+        let new = NewText { x: 60.0, y, text: text.clone(), font: family.clone(), size: 9.0, color: "#000000".into(), bold: false, italic: false };
+        let result = e.add_text(info.id, 0, new).unwrap_or_else(|err| panic!("{family}: {err}"));
+        let line = result.lines.iter().find(|l| l.text == text).unwrap_or_else(|| panic!("{family}: {:?}", result.lines.iter().map(|l| &l.text).collect::<Vec<_>>()));
+        tried += 1;
+        if result.substituted.is_none() {
+            if line.font == family {
+                named += 1;
+            } else {
+                eprintln!("{family} reads back named {:?}", line.font);
+            }
+        }
+        y += 10.0;
+        if y > 760.0 {
+            break;
+        }
+    }
+    assert!(tried > 0, "at least one font was tried");
+    assert!(named * 2 >= tried, "most fonts are named as the computer names them: {named} of {tried}");
+    e.close(info.id).unwrap();
 }
 
 #[test]
