@@ -249,10 +249,10 @@ describe("opening a document", () => {
     const sheets = await app.run(
       `return [...document.querySelectorAll('#print-root .print-sheet img')].map((i) => [i.alt, i.naturalWidth, i.naturalHeight])`,
     );
-    // A4 at 150 dots per inch.
+    // A4 at 300 dots per inch.
     assert.deepEqual(sheets, [
-      ["Page 1", 1240, 1754],
-      ["Page 3", 1240, 1754],
+      ["Page 1", 2480, 3508],
+      ["Page 3", 2480, 3508],
     ]);
     await app.waitFor(`return !document.querySelector('.print-dialog')`, { what: "dialog closes" });
     await app.run(`window.dispatchEvent(new Event('afterprint'))`);

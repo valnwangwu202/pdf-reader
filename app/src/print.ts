@@ -3,7 +3,8 @@
 // print dialog. Nothing leaves the computer.
 import { newTicket, type Backend, type DocInfo } from "./backend";
 
-const PRINT_DPI = 150;
+// What office printers put on paper; lower looks soft, above all in fine lines and notes.
+const PRINT_DPI = 300;
 const MAX_EDGE = 4096;
 
 export interface PrintJob {
