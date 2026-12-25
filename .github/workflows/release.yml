@@ -1,10 +1,13 @@
 # Builds the Windows installer and puts it on the Releases page.
-# Runs when a version tag (v0.9.0, v1.0.0, ...) is pushed.
+# Runs when the version written in .github/release-version changes on main (or when
+# started by hand from the Actions page). The release is tagged v<that version>.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [".github/release-version"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -38,13 +41,14 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
+          TAG="v$(tr -d '[:space:]' < .github/release-version)"
           cd target/release/bundle/nsis
           installer=$(ls Inkwell_*_x64-setup.exe)
           sha256sum "$installer" > SHA256SUMS.txt
           cat SHA256SUMS.txt
           gh release create "$TAG" "$installer" SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
             --title "Inkwell ${TAG#v}" \
             --notes-file "$GITHUB_WORKSPACE/.github/release-notes.md"
