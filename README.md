@@ -13,9 +13,16 @@ no account, no cloud, no background services, nothing to pay for.
 - **Edit PDF**: change, delete or add words in the PDF itself, with font choices and
   an automatic closest match when the document's own font cannot be used.
 - **Read text**: turn a scan into text that can be searched, copied and converted.
-- **Save as Word**: headings, paragraphs, lists, pictures and ruled tables.
+- **Save as Word**: either keeping every page's layout (text in place, drawings and
+  annotations behind it) or as flowing text with headings, lists and ruled tables.
 - **Black out**: remove words and pictures for good, not just cover them.
 - **Passwords**: protect a PDF with a password, change it or take it off.
+
+## Download
+
+The Windows installer is on the [Releases page](https://github.com/valnwangwu202/pdf-reader/releases/latest).
+It is not signed, so Windows shows a "Windows protected your PC" notice the first time;
+choose "More info", then "Run anyway".
 
 ## Layout
 
